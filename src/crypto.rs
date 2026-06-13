@@ -5,7 +5,11 @@ use aes_gcm::{
 use anyhow::{Context, Result};
 use rand::RngCore;
 use std::fs;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 pub const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
@@ -55,7 +59,8 @@ pub fn load_or_create_key() -> Result<Key> {
 fn load_key_from_keyring() -> Result<Option<Key>> {
     let entry = match keyring::Entry::new("kvcdn-cli", "encryption-key") {
         Ok(e) => e,
-        Err(_) => return Ok(None),
+        Err(keyring::Error::NoEntry) => return Ok(None),
+        Err(e) => return Err(anyhow::anyhow!("keyring error: {e}")),
     };
     match entry.get_password() {
         Ok(hex) => {
@@ -92,13 +97,15 @@ fn load_or_create_key_file() -> Result<Key> {
         return Ok(key);
     }
     let key = random_key();
-    fs::create_dir_all(path.parent().unwrap())?;
-    fs::write(&path, hex::encode(key))?;
+    fs::create_dir_all(path.parent().context("key file path has no parent")?)?;
+
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
+    opts.mode(0o600);
+    let mut f = opts.open(&path)?;
+    f.write_all(hex::encode(key).as_bytes())?;
+
     eprintln!("warning: OS keyring unavailable; encryption key stored in {} with 0600 permissions.", path.display());
     Ok(key)
 }
@@ -109,10 +116,15 @@ fn key_file_path() -> Result<PathBuf> {
 }
 
 pub fn ensure_key_stored(key: &Key) -> Result<()> {
-    if keyring::Entry::new("kvcdn-cli", "encryption-key").is_ok() {
-        store_key_in_keyring(key)?;
+    match keyring::Entry::new("kvcdn-cli", "encryption-key") {
+        Ok(entry) => {
+            let hex = hex::encode(key);
+            entry.set_password(&hex).map_err(|e| anyhow::anyhow!("keyring error: {e}"))?;
+            Ok(())
+        }
+        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(anyhow::anyhow!("keyring error: {e}")),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -125,6 +137,34 @@ mod tests {
         let plaintext = b"hello tokens";
         let ciphertext = encrypt(plaintext, &key).unwrap();
         assert_ne!(ciphertext, plaintext.to_vec());
+        let decrypted = decrypt(&ciphertext, &key).unwrap();
+        assert_eq!(decrypted, plaintext.to_vec());
+    }
+
+    #[test]
+    fn decrypt_with_wrong_key_fails() {
+        let key = random_key();
+        let wrong_key = random_key();
+        let plaintext = b"secret data";
+        let ciphertext = encrypt(plaintext, &key).unwrap();
+        assert!(decrypt(&ciphertext, &wrong_key).is_err());
+    }
+
+    #[test]
+    fn decrypt_tampered_ciphertext_fails() {
+        let key = random_key();
+        let plaintext = b"secret data";
+        let mut ciphertext = encrypt(plaintext, &key).unwrap();
+        let last = ciphertext.len() - 1;
+        ciphertext[last] ^= 0xff;
+        assert!(decrypt(&ciphertext, &key).is_err());
+    }
+
+    #[test]
+    fn round_trip_empty_plaintext() {
+        let key = random_key();
+        let plaintext: &[u8] = b"";
+        let ciphertext = encrypt(plaintext, &key).unwrap();
         let decrypted = decrypt(&ciphertext, &key).unwrap();
         assert_eq!(decrypted, plaintext.to_vec());
     }
