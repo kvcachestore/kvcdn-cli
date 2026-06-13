@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use url::Url;
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 pub struct OidcConfig {
     pub authorization_endpoint: String,
     pub token_endpoint: String,
@@ -97,8 +96,22 @@ pub fn exchange_code(
         .context("POST to token endpoint")?;
 
     if !resp.status().is_success() {
-        let text = resp.text().unwrap_or_default();
-        anyhow::bail!("token exchange failed: {text}");
+        #[derive(Debug, Deserialize)]
+        struct OidcError {
+            error: String,
+            #[serde(default)]
+            error_description: Option<String>,
+        }
+
+        let status = resp.status();
+        let body = resp.text().context("reading token error response")?;
+        let msg = serde_json::from_str::<OidcError>(&body)
+            .map(|e| {
+                let desc = e.error_description.as_deref().unwrap_or("no description");
+                format!("{}: {}", e.error, desc)
+            })
+            .unwrap_or(body);
+        anyhow::bail!("token exchange failed ({}): {msg}", status);
     }
 
     let token_resp: TokenResponse = resp.json().context("parsing token response")?;
@@ -137,5 +150,13 @@ mod tests {
         );
         let expected_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.verifier.as_bytes()));
         assert_eq!(pkce.challenge, expected_challenge);
+    }
+
+    #[test]
+    fn pkce_generators_are_unique() {
+        let a = Pkce::generate();
+        let b = Pkce::generate();
+        assert_ne!(a.verifier, b.verifier, "PKCE verifiers should be unique");
+        assert_ne!(a.challenge, b.challenge, "PKCE challenges should be unique");
     }
 }
