@@ -45,3 +45,15 @@ pub struct QuantArgs {
     #[arg(long)]
     pub verify: bool,
 }
+
+#[derive(Parser)]
+pub struct LoginArgs {
+    #[arg(long)]
+    pub no_browser: bool,
+    #[arg(long)]
+    pub api_url: Option<String>,
+    #[arg(long)]
+    pub issuer_url: Option<String>,
+    #[arg(long)]
+    pub client_id: Option<String>,
+}

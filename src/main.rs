@@ -8,13 +8,14 @@ mod crypto;
 mod diag;
 mod kv_io;
 mod kv_quant;
+mod login;
 mod model;
+mod oidc;
 mod plot;
 mod prefill;
 mod quant;
 mod qwen3_model;
 mod token_store;
-mod oidc;
 mod verify;
 
 use anyhow::Result;
@@ -29,6 +30,7 @@ enum Cli {
     Benchmark(cli::BenchmarkArgs),
     Plot(cli::PlotArgs),
     Quant(cli::QuantArgs),
+    Login(cli::LoginArgs),
 }
 
 fn main() -> Result<()> {
@@ -40,5 +42,6 @@ fn main() -> Result<()> {
         Cli::Benchmark(args) => benchmark::run(args),
         Cli::Plot(args) => plot::run(&args.csv_path),
         Cli::Quant(args) => quant::run(args),
+        Cli::Login(args) => login::run(args),
     }
 }
