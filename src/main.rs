@@ -3,7 +3,6 @@ mod cli;
 mod common;
 mod config;
 mod continue_mod;
-#[allow(dead_code)]
 mod crypto;
 mod diag;
 mod kv_io;
