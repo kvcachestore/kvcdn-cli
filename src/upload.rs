@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use indicatif::{ProgressBar, ProgressStyle};
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 
 pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let cfg = Config::load(args.api_url, None, None, None)?;
@@ -15,13 +15,15 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let mut file = File::open(path).with_context(|| format!("failed to open {path}"))?;
     let size_bytes = file.metadata().with_context(|| format!("failed to read metadata for {path}"))?.len();
 
-    // Hash and read metadata using the same file handle.
+    // Hash the artifact file, then read its metadata and upload it.
     let meta = {
         let mut reader = std::io::BufReader::new(&file);
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 8192];
         loop {
-            let n = reader.read(&mut buf)?;
+            let n = reader
+                .read(&mut buf)
+                .with_context(|| format!("failed to read {path} while hashing"))?;
             if n == 0 {
                 break;
             }
@@ -49,7 +51,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         .context("failed to initiate upload")?;
     println!("uploading to {}", init.upload_url);
 
-    file.seek(SeekFrom::Start(0)).with_context(|| format!("failed to seek {path}"))?;
+    file.rewind().with_context(|| format!("failed to rewind {path}"))?;
 
     let pb = ProgressBar::new(size_bytes);
     pb.set_style(
