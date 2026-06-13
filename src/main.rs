@@ -1,6 +1,7 @@
 mod benchmark;
 mod cli;
 mod common;
+mod config;
 mod continue_mod;
 mod diag;
 mod kv_io;
