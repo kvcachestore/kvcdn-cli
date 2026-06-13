@@ -1227,17 +1227,18 @@ use anyhow::{Context, Result};
 use indicatif::{ProgressBar, ProgressStyle};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom};
 
 pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let cfg = Config::load(args.api_url, None, None, None)?;
     let project = args.project.unwrap_or(cfg.default_project.clone());
     let path = &args.path;
 
-    let file = File::open(path).with_context(|| format!("opening {path}"))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("failed to open {path}"))?;
     let size_bytes = fs::metadata(path)?.len();
 
-    let mut reader = std::io::BufReader::new(file);
+    let mut reader = std::io::BufReader::new(&file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -1248,7 +1249,8 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let sha256 = hex::encode(hasher.finalize());
 
     // Read artifact metadata to populate upload fields.
-    let (_, artifact) = kv_io::load_kv(path, &crate::common::pick_device()?)?;
+    let artifact = kv_io::read_kv_metadata(path)
+        .with_context(|| format!("failed to read artifact metadata from {path}"))?;
 
     let mut client = ApiClient::new(cfg)?;
     let meta = UploadMeta {
@@ -1261,10 +1263,12 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         quantized: artifact.quantized,
     };
 
-    let init = client.init_upload(&project, &meta)?;
+    let init = client.init_upload(&project, &meta)
+        .context("failed to initiate upload")?;
     println!("uploading to {}", init.upload_url);
 
-    let file = File::open(path).with_context(|| format!("re-opening {path}"))?;
+    file.seek(SeekFrom::Start(0))
+        .with_context(|| format!("failed to seek {path}"))?;
     let pb = ProgressBar::new(size_bytes);
     pb.set_style(
         ProgressStyle::default_bar()
@@ -1273,16 +1277,18 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     );
     let reader = pb.wrap_read(file);
 
-    let http = reqwest::blocking::Client::new();
+    let http = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()?;
     let resp = http
         .put(&init.upload_url)
-        .header("Content-Length", size_bytes)
         .body(reqwest::blocking::Body::sized(reader, size_bytes))
         .send()
-        .context("PUT artifact to upload URL")?;
+        .context("failed to upload artifact")?;
 
     if !resp.status().is_success() {
         let text = resp.text().unwrap_or_default();
+        pb.abandon_with_message("upload failed");
         anyhow::bail!("upload failed: {}", text);
     }
 
