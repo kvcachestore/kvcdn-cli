@@ -1,3 +1,4 @@
+mod api;
 mod benchmark;
 mod callback_server;
 mod cli;
