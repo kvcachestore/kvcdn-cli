@@ -17,7 +17,7 @@
 | `Cargo.toml` | Add HTTP, crypto, config, and test dependencies. |
 | `src/config.rs` | Load `api_url`, `issuer_url`, `client_id`, `default_project` from defaults/env/file. |
 | `src/crypto.rs` | Symmetric encrypt/decrypt and key management. |
-| `src/token_store.rs` | Persist/load encrypted OIDC tokens plus metadata sidecar. |
+| `src/token_store.rs` | Persist/load encrypted OIDC tokens. |
 | `src/oidc.rs` | OIDC discovery, PKCE generation, and token exchange. |
 | `src/callback_server.rs` | Ephemeral localhost HTTP listener for OIDC callback. |
 | `src/api.rs` | Authenticated backend client with token refresh. |
@@ -467,11 +467,6 @@ pub struct Tokens {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TokenMeta {
-    pub expires_at: Option<DateTime<Utc>>,
-}
-
 pub struct TokenStore {
     base_dir: PathBuf,
 }
@@ -510,23 +505,14 @@ impl TokenStore {
         fs::write(&path, ciphertext)
             .with_context(|| format!("writing {}", path.display()))?;
 
-        let meta = TokenMeta {
-            expires_at: tokens.expires_at,
-        };
-        let meta_path = self.base_dir.join("credentials.json");
-        fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?)
-            .with_context(|| format!("writing {}", meta_path.display()))?;
         Ok(())
     }
 
     pub fn delete(&self) -> Result<()> {
         let path = self.base_dir.join("credentials.enc");
-        let meta_path = self.base_dir.join("credentials.json");
         if path.exists() {
-            fs::remove_file(&path)?;
-        }
-        if meta_path.exists() {
-            fs::remove_file(&meta_path)?;
+            fs::remove_file(&path)
+                .with_context(|| format!("failed to remove {}", path.display()))?;
         }
         Ok(())
     }
@@ -548,7 +534,7 @@ Expected: PASS.
 
 ```bash
 git add src/token_store.rs src/main.rs
-git commit -m "feat(token_store): encrypted credentials.json + credentials.enc persistence"
+git commit -m "feat(token_store): encrypted credentials.enc persistence"
 ```
 
 ---
@@ -1241,17 +1227,18 @@ use anyhow::{Context, Result};
 use indicatif::{ProgressBar, ProgressStyle};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom};
 
 pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let cfg = Config::load(args.api_url, None, None, None)?;
     let project = args.project.unwrap_or(cfg.default_project.clone());
     let path = &args.path;
 
-    let file = File::open(path).with_context(|| format!("opening {path}"))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("failed to open {path}"))?;
     let size_bytes = fs::metadata(path)?.len();
 
-    let mut reader = std::io::BufReader::new(file);
+    let mut reader = std::io::BufReader::new(&file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -1262,7 +1249,8 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let sha256 = hex::encode(hasher.finalize());
 
     // Read artifact metadata to populate upload fields.
-    let (_, artifact) = kv_io::load_kv(path, &crate::common::pick_device()?)?;
+    let artifact = kv_io::read_kv_metadata(path)
+        .with_context(|| format!("failed to read artifact metadata from {path}"))?;
 
     let mut client = ApiClient::new(cfg)?;
     let meta = UploadMeta {
@@ -1275,10 +1263,12 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         quantized: artifact.quantized,
     };
 
-    let init = client.init_upload(&project, &meta)?;
+    let init = client.init_upload(&project, &meta)
+        .context("failed to initiate upload")?;
     println!("uploading to {}", init.upload_url);
 
-    let file = File::open(path).with_context(|| format!("re-opening {path}"))?;
+    file.seek(SeekFrom::Start(0))
+        .with_context(|| format!("failed to seek {path}"))?;
     let pb = ProgressBar::new(size_bytes);
     pb.set_style(
         ProgressStyle::default_bar()
@@ -1287,16 +1277,18 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     );
     let reader = pb.wrap_read(file);
 
-    let http = reqwest::blocking::Client::new();
+    let http = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()?;
     let resp = http
         .put(&init.upload_url)
-        .header("Content-Length", size_bytes)
         .body(reqwest::blocking::Body::sized(reader, size_bytes))
         .send()
-        .context("PUT artifact to upload URL")?;
+        .context("failed to upload artifact")?;
 
     if !resp.status().is_success() {
         let text = resp.text().unwrap_or_default();
+        pb.abandon_with_message("upload failed");
         anyhow::bail!("upload failed: {}", text);
     }
 

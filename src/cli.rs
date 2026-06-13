@@ -45,3 +45,29 @@ pub struct QuantArgs {
     #[arg(long)]
     pub verify: bool,
 }
+
+#[derive(Parser)]
+pub struct LoginArgs {
+    #[arg(long)]
+    pub no_browser: bool,
+    #[arg(long)]
+    pub api_url: Option<String>,
+    #[arg(long)]
+    pub issuer_url: Option<String>,
+    #[arg(long)]
+    pub client_id: Option<String>,
+}
+
+#[derive(Parser)]
+pub struct LogoutArgs {}
+
+#[derive(Parser)]
+pub struct UploadArgs {
+    pub path: String,
+    #[arg(long)]
+    pub name: String,
+    #[arg(long)]
+    pub project: Option<String>,
+    #[arg(long)]
+    pub api_url: Option<String>,
+}

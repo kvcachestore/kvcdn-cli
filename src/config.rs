@@ -1,0 +1,219 @@
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::path::Path;
+
+const DEFAULT_API_URL: &str = "https://api.kvcdn.example.com";
+const DEFAULT_ISSUER_URL: &str = "https://id.kvcdn.example.com";
+const DEFAULT_CLIENT_ID: &str = "kvcdn-cli";
+const DEFAULT_PROJECT: &str = "default";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Config {
+    pub api_url: String,
+    pub issuer_url: String,
+    pub client_id: String,
+    pub default_project: String,
+}
+
+fn pick(cli: Option<String>, env: Option<String>, file: Option<String>, default: &str) -> String {
+    cli.or(env).or(file).unwrap_or_else(|| default.to_string())
+}
+
+impl Config {
+    pub fn load(
+        cli_api_url: Option<String>,
+        cli_issuer_url: Option<String>,
+        cli_client_id: Option<String>,
+        cli_default_project: Option<String>,
+    ) -> Result<Self> {
+        Self::load_with_config_dir(
+            dirs::config_dir().as_deref(),
+            cli_api_url,
+            cli_issuer_url,
+            cli_client_id,
+            cli_default_project,
+        )
+    }
+
+    pub(crate) fn load_with_config_dir(
+        config_dir: Option<&Path>,
+        cli_api_url: Option<String>,
+        cli_issuer_url: Option<String>,
+        cli_client_id: Option<String>,
+        cli_default_project: Option<String>,
+    ) -> Result<Self> {
+        let file_cfg = match config_dir {
+            Some(dir) => Self::from_dir(dir),
+            None => Self::from_file(),
+        }
+        .unwrap_or_else(|e| {
+            eprintln!("warning: failed to read config file: {e}");
+            None
+        });
+
+        Ok(Self {
+            api_url: pick(
+                cli_api_url,
+                env::var("KVCDN_API_URL").ok(),
+                file_cfg.as_ref().map(|c| c.api_url.clone()),
+                DEFAULT_API_URL,
+            ),
+            issuer_url: pick(
+                cli_issuer_url,
+                env::var("KVCDN_ISSUER_URL").ok(),
+                file_cfg.as_ref().map(|c| c.issuer_url.clone()),
+                DEFAULT_ISSUER_URL,
+            ),
+            client_id: pick(
+                cli_client_id,
+                env::var("KVCDN_CLIENT_ID").ok(),
+                file_cfg.as_ref().map(|c| c.client_id.clone()),
+                DEFAULT_CLIENT_ID,
+            ),
+            default_project: pick(
+                cli_default_project,
+                env::var("KVCDN_DEFAULT_PROJECT").ok(),
+                file_cfg.as_ref().map(|c| c.default_project.clone()),
+                DEFAULT_PROJECT,
+            ),
+        })
+    }
+
+    fn from_file() -> Result<Option<Self>> {
+        match dirs::config_dir() {
+            Some(config_dir) => Self::from_dir(&config_dir),
+            None => Ok(None),
+        }
+    }
+
+    fn from_dir(config_dir: &Path) -> Result<Option<Self>> {
+        let path = config_dir.join("kvcdn").join("config.toml");
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&path)?;
+        Ok(Some(toml::from_str(&text)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_uses_default_when_no_override() {
+        assert_eq!(pick(None, None, None, DEFAULT_API_URL), DEFAULT_API_URL);
+    }
+
+    #[test]
+    fn pick_uses_file_over_default() {
+        assert_eq!(
+            pick(
+                None,
+                None,
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL
+            ),
+            "https://api.file.test"
+        );
+    }
+
+    #[test]
+    fn pick_uses_env_over_file() {
+        assert_eq!(
+            pick(
+                None,
+                Some("https://api.env.test".to_string()),
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL,
+            ),
+            "https://api.env.test"
+        );
+    }
+
+    #[test]
+    fn pick_uses_cli_over_env() {
+        assert_eq!(
+            pick(
+                Some("https://api.cli.test".to_string()),
+                Some("https://api.env.test".to_string()),
+                None,
+                DEFAULT_API_URL,
+            ),
+            "https://api.cli.test"
+        );
+    }
+
+    #[test]
+    fn pick_uses_cli_over_env_over_file_over_default() {
+        assert_eq!(
+            pick(
+                Some("https://api.cli.test".to_string()),
+                Some("https://api.env.test".to_string()),
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL,
+            ),
+            "https://api.cli.test"
+        );
+        assert_eq!(
+            pick(
+                None,
+                Some("https://api.env.test".to_string()),
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL,
+            ),
+            "https://api.env.test"
+        );
+        assert_eq!(
+            pick(
+                None,
+                None,
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL
+            ),
+            "https://api.file.test"
+        );
+        assert_eq!(pick(None, None, None, DEFAULT_API_URL), DEFAULT_API_URL);
+    }
+
+    #[test]
+    fn load_uses_config_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let kvcdn_dir = dir.path().join("kvcdn");
+        std::fs::create_dir(&kvcdn_dir).unwrap();
+        std::fs::write(
+            kvcdn_dir.join("config.toml"),
+            r#"api_url = "https://api.custom.test"
+issuer_url = "https://issuer.custom.test"
+client_id = "custom-client"
+default_project = "custom-project"
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load_with_config_dir(Some(dir.path()), None, None, None, None).unwrap();
+        assert_eq!(cfg.api_url, "https://api.custom.test");
+        assert_eq!(cfg.issuer_url, "https://issuer.custom.test");
+        assert_eq!(cfg.client_id, "custom-client");
+        assert_eq!(cfg.default_project, "custom-project");
+    }
+
+    #[test]
+    fn load_tolerates_bad_config_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let kvcdn_dir = dir.path().join("kvcdn");
+        std::fs::create_dir(&kvcdn_dir).unwrap();
+        std::fs::write(kvcdn_dir.join("config.toml"), "this is not valid toml").unwrap();
+
+        // from_dir returns an error for malformed TOML.
+        assert!(Config::from_dir(dir.path()).is_err());
+
+        // Config::load tolerates the error and falls back to defaults.
+        let cfg = Config::load_with_config_dir(Some(dir.path()), None, None, None, None).unwrap();
+        assert_eq!(cfg.api_url, DEFAULT_API_URL);
+        assert_eq!(cfg.issuer_url, DEFAULT_ISSUER_URL);
+        assert_eq!(cfg.client_id, DEFAULT_CLIENT_ID);
+        assert_eq!(cfg.default_project, DEFAULT_PROJECT);
+    }
+}
