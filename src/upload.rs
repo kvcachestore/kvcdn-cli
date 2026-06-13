@@ -13,7 +13,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let path = &args.path;
 
     let mut file = File::open(path).with_context(|| format!("failed to open {path}"))?;
-    let size_bytes = file.metadata()?.len();
+    let size_bytes = file.metadata().with_context(|| format!("failed to read metadata for {path}"))?.len();
 
     // Hash and read metadata using the same file handle.
     let meta = {
@@ -49,7 +49,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         .context("failed to initiate upload")?;
     println!("uploading to {}", init.upload_url);
 
-    file.seek(SeekFrom::Start(0))?;
+    file.seek(SeekFrom::Start(0)).with_context(|| format!("failed to seek {path}"))?;
 
     let pb = ProgressBar::new(size_bytes);
     pb.set_style(
@@ -62,11 +62,17 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let http = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
         .build()?;
-    let resp = http
+    let resp = match http
         .put(&init.upload_url)
         .body(reqwest::blocking::Body::sized(reader, size_bytes))
         .send()
-        .context("failed to upload artifact")?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            pb.abandon_with_message("upload failed");
+            return Err(e).context("failed to upload artifact");
+        }
+    };
 
     if !resp.status().is_success() {
         let text = resp.text().unwrap_or_default();
