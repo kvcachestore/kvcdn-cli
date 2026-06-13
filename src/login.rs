@@ -8,13 +8,14 @@ use std::process::Command;
 
 pub fn run(args: crate::cli::LoginArgs) -> Result<()> {
     let cfg = Config::load(args.api_url, args.issuer_url, args.client_id, None)?;
-    let oidc = discover(&cfg.issuer_url)?;
+    let oidc = discover(&cfg.issuer_url).context("OIDC discovery failed")?;
 
     let pkce = Pkce::generate();
     let state = random_state();
     let server = CallbackServer::start(&state)?;
     let redirect_uri = server.redirect_uri.clone();
-    let auth_url = build_authorization_url(&oidc, &cfg.client_id, &redirect_uri, &pkce, &state)?;
+    let auth_url = build_authorization_url(&oidc, &cfg.client_id, &redirect_uri, &pkce, &state)
+        .context("failed to build authorization URL")?;
 
     if args.no_browser {
         println!("Please open this URL in your browser:\n{auth_url}");
@@ -26,13 +27,14 @@ pub fn run(args: crate::cli::LoginArgs) -> Result<()> {
     }
 
     let code = server.wait().context("waiting for OIDC callback")?;
-    let tokens = exchange_code(&oidc, &cfg.client_id, &redirect_uri, &code, &pkce)?;
+    let tokens = exchange_code(&oidc, &cfg.client_id, &redirect_uri, &code, &pkce)
+        .context("token exchange failed")?;
 
-    let key = crypto::load_or_create_key()?;
-    let store_dir = TokenStore::default_dir()?;
+    let key = crypto::load_or_create_key().context("failed to load or create encryption key")?;
+    let store_dir = TokenStore::default_dir().context("failed to determine credentials directory")?;
     let store = TokenStore::new(&store_dir);
-    store.save(&tokens, &key)?;
-    crypto::ensure_key_stored(&key)?;
+    store.save(&tokens, &key).context("failed to save credentials")?;
+    crypto::ensure_key_stored(&key).context("failed to store encryption key")?;
 
     println!("Login successful.");
     Ok(())
@@ -40,23 +42,32 @@ pub fn run(args: crate::cli::LoginArgs) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn open_browser(url: &str) -> Result<()> {
-    Command::new("open").arg(url).status().context("open browser")?;
+    let status = Command::new("open").arg(url).status().context("failed to run open")?;
+    if !status.success() {
+        anyhow::bail!("open command exited with status {status}");
+    }
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
 fn open_browser(url: &str) -> Result<()> {
-    Command::new("xdg-open").arg(url).status().context("open browser")?;
+    let status = Command::new("xdg-open").arg(url).status().context("failed to run xdg-open")?;
+    if !status.success() {
+        anyhow::bail!("xdg-open command exited with status {status}");
+    }
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
 fn open_browser(url: &str) -> Result<()> {
-    Command::new("cmd")
+    let status = Command::new("cmd")
         .args(["/C", "start", ""])
         .arg(url)
         .status()
-        .context("open browser")?;
+        .context("failed to run start")?;
+    if !status.success() {
+        anyhow::bail!("start command exited with status {status}");
+    }
     Ok(())
 }
 
