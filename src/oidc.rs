@@ -40,9 +40,9 @@ impl Pkce {
     pub fn generate() -> Self {
         let mut bytes = [0u8; 96];
         rand::rng().fill_bytes(&mut bytes);
-        let verifier = URL_SAFE_NO_PAD.encode(&bytes);
+        let verifier = URL_SAFE_NO_PAD.encode(bytes);
         let hash = Sha256::digest(verifier.as_bytes());
-        let challenge = URL_SAFE_NO_PAD.encode(&hash);
+        let challenge = URL_SAFE_NO_PAD.encode(hash);
         Self { verifier, challenge }
     }
 }
@@ -51,7 +51,7 @@ impl Pkce {
 pub fn random_state() -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(&bytes)
+    URL_SAFE_NO_PAD.encode(bytes)
 }
 
 #[allow(dead_code)]
@@ -126,9 +126,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pkce_verifier_is_128_chars() {
+    fn pkce_challenge_matches_verifier() {
         let pkce = Pkce::generate();
         assert_eq!(pkce.verifier.len(), 128);
-        assert!(!pkce.challenge.is_empty());
+        assert!(
+            pkce.verifier
+                .chars()
+                .all(|c| matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '.' | '_' | '~')),
+            "verifier contains characters outside the PKCE allowed set"
+        );
+        let expected_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.verifier.as_bytes()));
+        assert_eq!(pkce.challenge, expected_challenge);
     }
 }

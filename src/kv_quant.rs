@@ -57,24 +57,6 @@ pub fn quantize_kv(cache: &KVCache) -> Result<Vec<(Tensor, Tensor, Tensor, Tenso
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use candle_core::{Device, Tensor};
-
-    #[test]
-    fn round_trip_quantization() -> Result<()> {
-        let dev = Device::Cpu;
-        let t = Tensor::randn(0f32, 1f32, (1, 8, 32, 128), &dev)?;
-        let (scale, q) = quantize_tensor(&t)?;
-        let dq = dequantize_tensor(&scale, &q, DType::F32)?;
-        let err = (t - dq)?.abs()?.max_all()?.to_scalar::<f32>()?;
-        println!("max err {err}");
-        assert!(err < 0.02);
-        Ok(())
-    }
-}
-
 /// Compute the maximum absolute dequantization error for a cache.
 pub fn max_quant_error(cache: &KVCache, target_dtype: DType) -> Result<f32> {
     let mut max_err: f32 = 0.0;
@@ -96,4 +78,22 @@ pub fn max_quant_error(cache: &KVCache, target_dtype: DType) -> Result<f32> {
         max_err = max_err.max(err);
     }
     Ok(max_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candle_core::{Device, Tensor};
+
+    #[test]
+    fn round_trip_quantization() -> Result<()> {
+        let dev = Device::Cpu;
+        let t = Tensor::randn(0f32, 1f32, (1, 8, 32, 128), &dev)?;
+        let (scale, q) = quantize_tensor(&t)?;
+        let dq = dequantize_tensor(&scale, &q, DType::F32)?;
+        let err = (t - dq)?.abs()?.max_all()?.to_scalar::<f32>()?;
+        println!("max err {err}");
+        assert!(err < 0.02);
+        Ok(())
+    }
 }
