@@ -18,6 +18,7 @@ mod prefill;
 mod quant;
 mod qwen3_model;
 mod token_store;
+mod upload;
 mod verify;
 
 use anyhow::Result;
@@ -34,6 +35,7 @@ enum Cli {
     Quant(cli::QuantArgs),
     Login(cli::LoginArgs),
     Logout(cli::LogoutArgs),
+    Upload(cli::UploadArgs),
 }
 
 fn main() -> Result<()> {
@@ -46,5 +48,6 @@ fn main() -> Result<()> {
         Cli::Quant(args) => quant::run(args),
         Cli::Login(args) => login::run(args),
         Cli::Logout(args) => logout::run(args),
+        Cli::Upload(args) => upload::run(args),
     }
 }
