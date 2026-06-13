@@ -27,7 +27,27 @@ impl Config {
         cli_client_id: Option<String>,
         cli_default_project: Option<String>,
     ) -> Result<Self> {
-        let file_cfg = Self::from_file().unwrap_or_else(|e| {
+        Self::load_with_config_dir(
+            dirs::config_dir().as_deref(),
+            cli_api_url,
+            cli_issuer_url,
+            cli_client_id,
+            cli_default_project,
+        )
+    }
+
+    pub(crate) fn load_with_config_dir(
+        config_dir: Option<&Path>,
+        cli_api_url: Option<String>,
+        cli_issuer_url: Option<String>,
+        cli_client_id: Option<String>,
+        cli_default_project: Option<String>,
+    ) -> Result<Self> {
+        let file_cfg = match config_dir {
+            Some(dir) => Self::from_dir(dir),
+            None => Self::from_file(),
+        }
+        .unwrap_or_else(|e| {
             eprintln!("warning: failed to read config file: {e}");
             None
         });
@@ -148,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn load_uses_config_file() {
+    fn load_uses_config_dir() {
         let dir = tempfile::tempdir().unwrap();
         let kvcdn_dir = dir.path().join("kvcdn");
         std::fs::create_dir(&kvcdn_dir).unwrap();
@@ -162,15 +182,15 @@ default_project = "custom-project"
         )
         .unwrap();
 
-        let file_cfg = Config::from_dir(dir.path()).unwrap().unwrap();
-        assert_eq!(file_cfg.api_url, "https://api.custom.test");
-        assert_eq!(file_cfg.issuer_url, "https://issuer.custom.test");
-        assert_eq!(file_cfg.client_id, "custom-client");
-        assert_eq!(file_cfg.default_project, "custom-project");
+        let cfg = Config::load_with_config_dir(Some(dir.path()), None, None, None, None).unwrap();
+        assert_eq!(cfg.api_url, "https://api.custom.test");
+        assert_eq!(cfg.issuer_url, "https://issuer.custom.test");
+        assert_eq!(cfg.client_id, "custom-client");
+        assert_eq!(cfg.default_project, "custom-project");
     }
 
     #[test]
-    fn load_falls_back_to_default_on_config_file_error() {
+    fn load_tolerates_bad_config_dir() {
         let dir = tempfile::tempdir().unwrap();
         let kvcdn_dir = dir.path().join("kvcdn");
         std::fs::create_dir(&kvcdn_dir).unwrap();
@@ -180,7 +200,7 @@ default_project = "custom-project"
         assert!(Config::from_dir(dir.path()).is_err());
 
         // Config::load tolerates the error and falls back to defaults.
-        let cfg = Config::load(None, None, None, None).unwrap();
+        let cfg = Config::load_with_config_dir(Some(dir.path()), None, None, None, None).unwrap();
         assert_eq!(cfg.api_url, DEFAULT_API_URL);
         assert_eq!(cfg.issuer_url, DEFAULT_ISSUER_URL);
         assert_eq!(cfg.client_id, DEFAULT_CLIENT_ID);
