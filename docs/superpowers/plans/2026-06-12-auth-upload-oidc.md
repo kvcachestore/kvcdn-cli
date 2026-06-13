@@ -17,7 +17,7 @@
 | `Cargo.toml` | Add HTTP, crypto, config, and test dependencies. |
 | `src/config.rs` | Load `api_url`, `issuer_url`, `client_id`, `default_project` from defaults/env/file. |
 | `src/crypto.rs` | Symmetric encrypt/decrypt and key management. |
-| `src/token_store.rs` | Persist/load encrypted OIDC tokens plus metadata sidecar. |
+| `src/token_store.rs` | Persist/load encrypted OIDC tokens. |
 | `src/oidc.rs` | OIDC discovery, PKCE generation, and token exchange. |
 | `src/callback_server.rs` | Ephemeral localhost HTTP listener for OIDC callback. |
 | `src/api.rs` | Authenticated backend client with token refresh. |
@@ -467,11 +467,6 @@ pub struct Tokens {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TokenMeta {
-    pub expires_at: Option<DateTime<Utc>>,
-}
-
 pub struct TokenStore {
     base_dir: PathBuf,
 }
@@ -510,23 +505,14 @@ impl TokenStore {
         fs::write(&path, ciphertext)
             .with_context(|| format!("writing {}", path.display()))?;
 
-        let meta = TokenMeta {
-            expires_at: tokens.expires_at,
-        };
-        let meta_path = self.base_dir.join("credentials.json");
-        fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?)
-            .with_context(|| format!("writing {}", meta_path.display()))?;
         Ok(())
     }
 
     pub fn delete(&self) -> Result<()> {
         let path = self.base_dir.join("credentials.enc");
-        let meta_path = self.base_dir.join("credentials.json");
         if path.exists() {
-            fs::remove_file(&path)?;
-        }
-        if meta_path.exists() {
-            fs::remove_file(&meta_path)?;
+            fs::remove_file(&path)
+                .with_context(|| format!("failed to remove {}", path.display()))?;
         }
         Ok(())
     }
@@ -548,7 +534,7 @@ Expected: PASS.
 
 ```bash
 git add src/token_store.rs src/main.rs
-git commit -m "feat(token_store): encrypted credentials.json + credentials.enc persistence"
+git commit -m "feat(token_store): encrypted credentials.enc persistence"
 ```
 
 ---
