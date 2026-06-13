@@ -12,6 +12,7 @@ mod plot;
 mod prefill;
 mod quant;
 mod qwen3_model;
+mod token_store;
 mod verify;
 
 use anyhow::Result;
