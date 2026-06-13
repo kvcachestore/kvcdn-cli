@@ -109,7 +109,12 @@ mod tests {
     #[test]
     fn pick_uses_file_over_default() {
         assert_eq!(
-            pick(None, None, Some("https://api.file.test".to_string()), DEFAULT_API_URL),
+            pick(
+                None,
+                None,
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL
+            ),
             "https://api.file.test"
         );
     }
@@ -161,7 +166,12 @@ mod tests {
             "https://api.env.test"
         );
         assert_eq!(
-            pick(None, None, Some("https://api.file.test".to_string()), DEFAULT_API_URL),
+            pick(
+                None,
+                None,
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL
+            ),
             "https://api.file.test"
         );
         assert_eq!(pick(None, None, None, DEFAULT_API_URL), DEFAULT_API_URL);

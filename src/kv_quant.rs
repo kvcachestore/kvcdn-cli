@@ -23,10 +23,7 @@ pub fn quantize_tensor(t: &Tensor) -> Result<(Tensor, Tensor)> {
     let scale = max.clamp(1e-12f64, f64::MAX)?;
 
     let normalized = (f32_t.broadcast_div(&scale)? * 127.0f64)?;
-    let q = (normalized
-        .round()?
-        .clamp(-127.0f64, 127.0f64)?
-        + 128.0f64)?;
+    let q = (normalized.round()?.clamp(-127.0f64, 127.0f64)? + 128.0f64)?;
     let q = q
         .to_dtype(DType::U8)
         .context("converting quantized values to U8")?;

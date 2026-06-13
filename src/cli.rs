@@ -57,3 +57,6 @@ pub struct LoginArgs {
     #[arg(long)]
     pub client_id: Option<String>,
 }
+
+#[derive(Parser)]
+pub struct LogoutArgs {}

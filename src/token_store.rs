@@ -38,20 +38,17 @@ impl TokenStore {
         }
         let ciphertext = fs::read(&path)
             .with_context(|| format!("failed to read credentials: {}", path.display()))?;
-        let plaintext = crypto::decrypt(&ciphertext, key)
-            .context("failed to decrypt credentials")?;
-        let tokens: Tokens = serde_json::from_slice(&plaintext)
-            .context("failed to parse credentials")?;
+        let plaintext =
+            crypto::decrypt(&ciphertext, key).context("failed to decrypt credentials")?;
+        let tokens: Tokens =
+            serde_json::from_slice(&plaintext).context("failed to parse credentials")?;
         Ok(Some(tokens))
     }
 
     pub fn save(&self, tokens: &Tokens, key: &Key) -> Result<()> {
-        fs::create_dir_all(&self.base_dir)
-            .context("failed to create credentials directory")?;
-        let plaintext = serde_json::to_vec(tokens)
-            .context("failed to serialize tokens")?;
-        let ciphertext = crypto::encrypt(&plaintext, key)
-            .context("failed to encrypt tokens")?;
+        fs::create_dir_all(&self.base_dir).context("failed to create credentials directory")?;
+        let plaintext = serde_json::to_vec(tokens).context("failed to serialize tokens")?;
+        let ciphertext = crypto::encrypt(&plaintext, key).context("failed to encrypt tokens")?;
         let path = self.base_dir.join("credentials.enc");
         fs::write(&path, ciphertext)
             .with_context(|| format!("failed to write credentials: {}", path.display()))?;

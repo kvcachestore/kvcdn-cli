@@ -7,7 +7,7 @@ use candle_core::{DType, Tensor};
 
 use crate::cli::BenchmarkArgs;
 use crate::continue_mod::generate;
-use crate::model::{load_model, DEFAULT_REVISION};
+use crate::model::{DEFAULT_REVISION, load_model};
 
 fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: bool) -> Vec<u32> {
     tokenizer
@@ -78,10 +78,7 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
             "{},{:.6},{:.6},{:.2}",
             len, c_prefill, c_continue, speedup
         )?;
-        println!(
-            "{},{:.6},{:.6},{:.2}",
-            len, c_prefill, c_continue, speedup
-        );
+        println!("{},{:.6},{:.6},{:.2}", len, c_prefill, c_continue, speedup);
     }
 
     Ok(())

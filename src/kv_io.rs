@@ -29,8 +29,7 @@ impl KVArtifact {
 fn write_meta<P: AsRef<Path>>(path: P, artifact: &KVArtifact) -> Result<()> {
     let meta_path = KVArtifact::meta_path(&path);
     let text = serde_json::to_string_pretty(artifact)?;
-    fs::write(&meta_path, text)
-        .with_context(|| format!("writing {}", meta_path.display()))?;
+    fs::write(&meta_path, text).with_context(|| format!("writing {}", meta_path.display()))?;
     Ok(())
 }
 
@@ -41,8 +40,8 @@ fn read_meta<P: AsRef<Path>>(path: P) -> Result<Option<KVArtifact>> {
     }
     let text = fs::read_to_string(&meta_path)
         .with_context(|| format!("reading {}", meta_path.display()))?;
-    let artifact: KVArtifact = serde_json::from_str(&text)
-        .with_context(|| format!("parsing {}", meta_path.display()))?;
+    let artifact: KVArtifact =
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", meta_path.display()))?;
     Ok(Some(artifact))
 }
 
@@ -119,9 +118,10 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
 
     // Prefer metadata sidecar; fall back to inference for legacy artifacts.
     let meta = read_meta(path)?;
-    let quantized = meta.as_ref().map(|m| m.quantized).unwrap_or_else(|| {
-        data.contains_key("k_0_q") || data.contains_key("k_0_s")
-    });
+    let quantized = meta
+        .as_ref()
+        .map(|m| m.quantized)
+        .unwrap_or_else(|| data.contains_key("k_0_q") || data.contains_key("k_0_s"));
 
     let mut layers = Vec::new();
     if quantized {
@@ -137,7 +137,10 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
                 .get(&format!("v_{idx}_s"))
                 .ok_or_else(|| anyhow::anyhow!("missing v scale for layer {idx}"))?;
 
-            let target_dtype = meta.as_ref().map(|m| parse_dtype(&m.dtype)).unwrap_or(Ok(DType::F16))?;
+            let target_dtype = meta
+                .as_ref()
+                .map(|m| parse_dtype(&m.dtype))
+                .unwrap_or(Ok(DType::F16))?;
             let k = dequantize_tensor(k_s, k_q, target_dtype)?;
             let v = dequantize_tensor(v_s, v_q, target_dtype)?;
             layers.push((k, v));

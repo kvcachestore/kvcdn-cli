@@ -1,15 +1,15 @@
 use aes_gcm::{
-    aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit},
 };
 use anyhow::{Context, Result};
 use rand::RngCore;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 pub const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
@@ -24,8 +24,8 @@ pub fn random_key() -> Key {
 
 #[allow(dead_code)]
 pub fn encrypt(plaintext: &[u8], key: &Key) -> Result<Vec<u8>> {
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|e| anyhow::anyhow!("invalid key length: {e}"))?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key).map_err(|e| anyhow::anyhow!("invalid key length: {e}"))?;
     let mut nonce_bytes = [0u8; NONCE_LEN];
     rand::rng().fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from_slice(&nonce_bytes);
@@ -43,8 +43,8 @@ pub fn decrypt(ciphertext: &[u8], key: &Key) -> Result<Vec<u8>> {
     if ciphertext.len() < NONCE_LEN {
         anyhow::bail!("ciphertext too short");
     }
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|e| anyhow::anyhow!("invalid key length: {e}"))?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key).map_err(|e| anyhow::anyhow!("invalid key length: {e}"))?;
     let nonce = Nonce::from_slice(&ciphertext[..NONCE_LEN]);
     cipher
         .decrypt(nonce, &ciphertext[NONCE_LEN..])
@@ -149,7 +149,9 @@ pub fn ensure_key_stored(key: &Key) -> Result<()> {
     match keyring::Entry::new("kvcdn-cli", "encryption-key") {
         Ok(entry) => {
             let hex = hex::encode(key);
-            entry.set_password(&hex).map_err(|e| anyhow::anyhow!("keyring error: {e}"))?;
+            entry
+                .set_password(&hex)
+                .map_err(|e| anyhow::anyhow!("keyring error: {e}"))?;
             Ok(())
         }
         Err(keyring::Error::NoEntry) => Ok(()),

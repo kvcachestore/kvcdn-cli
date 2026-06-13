@@ -9,6 +9,7 @@ mod diag;
 mod kv_io;
 mod kv_quant;
 mod login;
+mod logout;
 mod model;
 mod oidc;
 mod plot;
@@ -31,6 +32,7 @@ enum Cli {
     Plot(cli::PlotArgs),
     Quant(cli::QuantArgs),
     Login(cli::LoginArgs),
+    Logout(cli::LogoutArgs),
 }
 
 fn main() -> Result<()> {
@@ -42,5 +44,6 @@ fn main() -> Result<()> {
         Cli::Plot(args) => plot::run(&args.csv_path),
         Cli::Quant(args) => quant::run(args),
         Cli::Login(args) => login::run(args),
+        Cli::Logout(args) => logout::run(args),
     }
 }

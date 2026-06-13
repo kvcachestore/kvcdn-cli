@@ -30,12 +30,18 @@ pub fn run<P: AsRef<Path>>(csv_path: P) -> Result<()> {
             anyhow::bail!("invalid CSV row {}: {}", i + 1, line);
         }
         rows.push(BenchRow {
-            tokens: cols[0].parse().with_context(|| format!("tokens in row {}", i + 1))?,
-            prefill_s: cols[1].parse().with_context(|| format!("prefill_s in row {}", i + 1))?,
+            tokens: cols[0]
+                .parse()
+                .with_context(|| format!("tokens in row {}", i + 1))?,
+            prefill_s: cols[1]
+                .parse()
+                .with_context(|| format!("prefill_s in row {}", i + 1))?,
             continuation_s: cols[2]
                 .parse()
                 .with_context(|| format!("continuation_s in row {}", i + 1))?,
-            speedup: cols[3].parse().with_context(|| format!("speedup in row {}", i + 1))?,
+            speedup: cols[3]
+                .parse()
+                .with_context(|| format!("speedup in row {}", i + 1))?,
         });
     }
 
