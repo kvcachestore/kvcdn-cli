@@ -28,3 +28,4 @@ paper/*.synctex.gz
 # Added by cargo
 
 /target
+.worktrees/
