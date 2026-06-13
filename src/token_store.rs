@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::crypto::{self, Key};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -8,21 +6,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct Tokens {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TokenMeta {
-    pub expires_at: Option<DateTime<Utc>>,
-}
-
+#[allow(dead_code)]
 pub struct TokenStore {
     base_dir: PathBuf,
 }
 
+#[allow(dead_code)]
 impl TokenStore {
     pub fn new<P: AsRef<Path>>(base_dir: P) -> Self {
         Self {
@@ -30,6 +26,7 @@ impl TokenStore {
         }
     }
 
+    #[allow(dead_code)]
     pub fn default_dir() -> Result<PathBuf> {
         let config_dir = dirs::config_dir().context("could not determine config directory")?;
         Ok(config_dir.join("kvcdn"))
@@ -50,30 +47,23 @@ impl TokenStore {
     }
 
     pub fn save(&self, tokens: &Tokens, key: &Key) -> Result<()> {
-        fs::create_dir_all(&self.base_dir)?;
-        let plaintext = serde_json::to_vec(tokens)?;
-        let ciphertext = crypto::encrypt(&plaintext, key)?;
+        fs::create_dir_all(&self.base_dir)
+            .context("creating credentials directory")?;
+        let plaintext = serde_json::to_vec(tokens)
+            .context("serializing tokens")?;
+        let ciphertext = crypto::encrypt(&plaintext, key)
+            .context("encrypting tokens")?;
         let path = self.base_dir.join("credentials.enc");
         fs::write(&path, ciphertext)
             .with_context(|| format!("writing {}", path.display()))?;
-
-        let meta = TokenMeta {
-            expires_at: tokens.expires_at,
-        };
-        let meta_path = self.base_dir.join("credentials.json");
-        fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?)
-            .with_context(|| format!("writing {}", meta_path.display()))?;
         Ok(())
     }
 
     pub fn delete(&self) -> Result<()> {
         let path = self.base_dir.join("credentials.enc");
-        let meta_path = self.base_dir.join("credentials.json");
         if path.exists() {
-            fs::remove_file(&path)?;
-        }
-        if meta_path.exists() {
-            fs::remove_file(&meta_path)?;
+            fs::remove_file(&path)
+                .with_context(|| format!("removing {}", path.display()))?;
         }
         Ok(())
     }
@@ -97,5 +87,55 @@ mod tests {
         let loaded = store.load(&key).unwrap().unwrap();
         assert_eq!(loaded.access_token, "acc");
         assert_eq!(loaded.refresh_token, Some("ref".to_string()));
+    }
+
+    #[test]
+    fn load_missing_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = crate::crypto::random_key();
+        let store = TokenStore::new(dir.path());
+        assert!(store.load(&key).unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_removes_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = crate::crypto::random_key();
+        let tokens = Tokens {
+            access_token: "acc".to_string(),
+            refresh_token: None,
+            expires_at: None,
+        };
+        let store = TokenStore::new(dir.path());
+        store.save(&tokens, &key).unwrap();
+        assert!(store.load(&key).unwrap().is_some());
+        store.delete().unwrap();
+        assert!(store.load(&key).unwrap().is_none());
+    }
+
+    #[test]
+    fn load_with_wrong_key_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = crate::crypto::random_key();
+        let wrong_key = crate::crypto::random_key();
+        let tokens = Tokens {
+            access_token: "acc".to_string(),
+            refresh_token: None,
+            expires_at: None,
+        };
+        let store = TokenStore::new(dir.path());
+        store.save(&tokens, &key).unwrap();
+        assert!(store.load(&wrong_key).is_err());
+    }
+
+    #[test]
+    fn load_corrupted_file_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = crate::crypto::random_key();
+        let store = TokenStore::new(dir.path());
+        fs::create_dir_all(dir.path()).unwrap();
+        let path = dir.path().join("credentials.enc");
+        fs::write(&path, b"not valid encrypted data").unwrap();
+        assert!(store.load(&key).is_err());
     }
 }
