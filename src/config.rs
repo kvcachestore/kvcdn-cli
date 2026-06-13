@@ -15,10 +15,8 @@ pub struct Config {
     pub default_project: String,
 }
 
-fn pick(cli: Option<String>, env_name: &str, file: Option<String>, default: &str) -> String {
-    cli.or_else(|| env::var(env_name).ok())
-        .or(file)
-        .unwrap_or_else(|| default.to_string())
+fn pick(cli: Option<String>, env: Option<String>, file: Option<String>, default: &str) -> String {
+    cli.or(env).or(file).unwrap_or_else(|| default.to_string())
 }
 
 impl Config {
@@ -33,25 +31,25 @@ impl Config {
         Ok(Self {
             api_url: pick(
                 cli_api_url,
-                "KVCDN_API_URL",
+                env::var("KVCDN_API_URL").ok(),
                 file_cfg.as_ref().map(|c| c.api_url.clone()),
                 DEFAULT_API_URL,
             ),
             issuer_url: pick(
                 cli_issuer_url,
-                "KVCDN_ISSUER_URL",
+                env::var("KVCDN_ISSUER_URL").ok(),
                 file_cfg.as_ref().map(|c| c.issuer_url.clone()),
                 DEFAULT_ISSUER_URL,
             ),
             client_id: pick(
                 cli_client_id,
-                "KVCDN_CLIENT_ID",
+                env::var("KVCDN_CLIENT_ID").ok(),
                 file_cfg.as_ref().map(|c| c.client_id.clone()),
                 DEFAULT_CLIENT_ID,
             ),
             default_project: pick(
                 cli_default_project,
-                "KVCDN_DEFAULT_PROJECT",
+                env::var("KVCDN_DEFAULT_PROJECT").ok(),
                 file_cfg.as_ref().map(|c| c.default_project.clone()),
                 DEFAULT_PROJECT,
             ),
@@ -70,20 +68,6 @@ impl Config {
         Ok(Some(toml::from_str(&text)?))
     }
 
-    #[cfg(test)]
-    pub fn from_values(
-        api_url: Option<String>,
-        issuer_url: Option<String>,
-        client_id: Option<String>,
-        default_project: Option<String>,
-    ) -> Result<Self> {
-        Ok(Self {
-            api_url: api_url.unwrap_or_else(|| DEFAULT_API_URL.to_string()),
-            issuer_url: issuer_url.unwrap_or_else(|| DEFAULT_ISSUER_URL.to_string()),
-            client_id: client_id.unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string()),
-            default_project: default_project.unwrap_or_else(|| DEFAULT_PROJECT.to_string()),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -91,51 +75,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_present() {
-        let cfg = Config::from_values(None, None, None, None).unwrap();
-        assert_eq!(cfg.api_url, "https://api.kvcdn.example.com");
-        assert_eq!(cfg.issuer_url, "https://id.kvcdn.example.com");
-        assert_eq!(cfg.client_id, "kvcdn-cli");
-        assert_eq!(cfg.default_project, "default");
+    fn pick_uses_default_when_no_override() {
+        assert_eq!(pick(None, None, None, DEFAULT_API_URL), DEFAULT_API_URL);
     }
 
     #[test]
-    fn values_override_defaults() {
-        let cfg = Config::from_values(
-            Some("https://api.test".to_string()),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(cfg.api_url, "https://api.test");
+    fn pick_uses_file_over_default() {
+        assert_eq!(
+            pick(None, None, Some("https://api.file.test".to_string()), DEFAULT_API_URL),
+            "https://api.file.test"
+        );
     }
 
     #[test]
-    fn cli_arg_overrides_env_var_and_env_var_overrides_default() {
-        // Use a distinctive value so parallel tests that read KVCDN_API_URL
-        // do not accidentally match this assertion.
-        unsafe {
-            // SAFETY: this test is the only code that mutates or reads
-            // KVCDN_API_URL in the test suite.
-            env::set_var("KVCDN_API_URL", "https://api.env.test");
-        }
+    fn pick_uses_env_over_file() {
+        assert_eq!(
+            pick(
+                None,
+                Some("https://api.env.test".to_string()),
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL,
+            ),
+            "https://api.env.test"
+        );
+    }
 
-        let cfg = Config::load(
-            Some("https://api.cli.test".to_string()),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(cfg.api_url, "https://api.cli.test");
+    #[test]
+    fn pick_uses_cli_over_env() {
+        assert_eq!(
+            pick(
+                Some("https://api.cli.test".to_string()),
+                Some("https://api.env.test".to_string()),
+                None,
+                DEFAULT_API_URL,
+            ),
+            "https://api.cli.test"
+        );
+    }
 
-        let cfg = Config::load(None, None, None, None).unwrap();
-        assert_eq!(cfg.api_url, "https://api.env.test");
-
-        unsafe {
-            // SAFETY: see the `set_var` call above.
-            env::remove_var("KVCDN_API_URL");
-        }
+    #[test]
+    fn pick_uses_cli_over_env_over_file_over_default() {
+        assert_eq!(
+            pick(
+                Some("https://api.cli.test".to_string()),
+                Some("https://api.env.test".to_string()),
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL,
+            ),
+            "https://api.cli.test"
+        );
+        assert_eq!(
+            pick(
+                None,
+                Some("https://api.env.test".to_string()),
+                Some("https://api.file.test".to_string()),
+                DEFAULT_API_URL,
+            ),
+            "https://api.env.test"
+        );
+        assert_eq!(
+            pick(None, None, Some("https://api.file.test".to_string()), DEFAULT_API_URL),
+            "https://api.file.test"
+        );
+        assert_eq!(pick(None, None, None, DEFAULT_API_URL), DEFAULT_API_URL);
     }
 }
