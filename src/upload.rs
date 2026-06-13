@@ -12,10 +12,16 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let project = args.project.unwrap_or(cfg.default_project.clone());
     let path = &args.path;
 
-    let mut file = File::open(path).with_context(|| format!("failed to open {path}"))?;
-    let size_bytes = file.metadata().with_context(|| format!("failed to read metadata for {path}"))?.len();
+    // Read artifact metadata, then hash and upload the file using a single handle.
+    let artifact = kv_io::read_kv_metadata(path)
+        .with_context(|| format!("failed to read artifact metadata from {path}"))?;
 
-    // Hash the artifact file, then read its metadata and upload it.
+    let mut file = File::open(path)
+        .with_context(|| format!("failed to open {path}"))?;
+    let size_bytes = file.metadata()
+        .with_context(|| format!("failed to read metadata for {path}"))?
+        .len();
+
     let meta = {
         let mut reader = std::io::BufReader::new(&file);
         let mut hasher = Sha256::new();
@@ -30,9 +36,6 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
             hasher.update(&buf[..n]);
         }
         let sha256 = hex::encode(hasher.finalize());
-
-        let artifact = kv_io::read_kv_metadata(path)
-            .with_context(|| format!("failed to read artifact metadata from {path}"))?;
 
         UploadMeta {
             name: args.name,
