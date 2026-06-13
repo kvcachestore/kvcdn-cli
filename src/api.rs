@@ -43,6 +43,16 @@ impl ApiClient {
         Ok(Self { cfg, tokens, key })
     }
 
+    #[doc(hidden)]
+    pub fn new_with_store_dir(cfg: Config, store_dir: &std::path::Path) -> Result<Self> {
+        let store = TokenStore::new(store_dir);
+        let key = crate::crypto::load_or_create_key()?;
+        let tokens = store
+            .load(&key)?
+            .ok_or_else(|| anyhow!("not logged in; run `kvcdn login`"))?;
+        Ok(Self { cfg, tokens, key })
+    }
+
     pub fn init_upload(&mut self, project: &str, meta: &UploadMeta) -> Result<UploadInitResponse> {
         self.ensure_fresh_token()?;
         let url = upload_init_url(&self.cfg.api_url, project)?;
