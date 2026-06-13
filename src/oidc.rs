@@ -1,6 +1,8 @@
+#![allow(dead_code)]
+
 use crate::token_store::Tokens;
 use anyhow::{Context, Result};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{Duration as ChronoDuration, Utc};
 use rand::RngCore;
 use serde::Deserialize;
@@ -14,7 +16,6 @@ pub struct OidcConfig {
     pub token_endpoint: String,
 }
 
-#[allow(dead_code)]
 pub fn discover(issuer_url: &str) -> Result<OidcConfig> {
     let url = format!(
         "{}/.well-known/openid-configuration",
@@ -35,25 +36,25 @@ pub struct Pkce {
 }
 
 impl Pkce {
-    #[allow(dead_code)]
     pub fn generate() -> Self {
         let mut bytes = [0u8; 96];
         rand::rng().fill_bytes(&mut bytes);
         let verifier = URL_SAFE_NO_PAD.encode(bytes);
         let hash = Sha256::digest(verifier.as_bytes());
         let challenge = URL_SAFE_NO_PAD.encode(hash);
-        Self { verifier, challenge }
+        Self {
+            verifier,
+            challenge,
+        }
     }
 }
 
-#[allow(dead_code)]
 pub fn random_state() -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-#[allow(dead_code)]
 pub fn build_authorization_url(
     cfg: &OidcConfig,
     client_id: &str,
@@ -61,7 +62,12 @@ pub fn build_authorization_url(
     pkce: &Pkce,
     state: &str,
 ) -> Result<String> {
-    let mut url = Url::parse(&cfg.authorization_endpoint)?;
+    let mut url = Url::parse(&cfg.authorization_endpoint).with_context(|| {
+        format!(
+            "parsing authorization endpoint {}",
+            cfg.authorization_endpoint
+        )
+    })?;
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", client_id)
@@ -73,7 +79,6 @@ pub fn build_authorization_url(
     Ok(url.to_string())
 }
 
-#[allow(dead_code)]
 pub fn exchange_code(
     cfg: &OidcConfig,
     client_id: &str,
@@ -127,7 +132,6 @@ pub fn exchange_code(
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct TokenResponse {
     access_token: String,
     refresh_token: Option<String>,
@@ -158,5 +162,52 @@ mod tests {
         let b = Pkce::generate();
         assert_ne!(a.verifier, b.verifier, "PKCE verifiers should be unique");
         assert_ne!(a.challenge, b.challenge, "PKCE challenges should be unique");
+    }
+
+    #[test]
+    fn authorization_url_contains_required_params() {
+        let cfg = OidcConfig {
+            authorization_endpoint: "https://issuer.example.com/authorize".to_string(),
+            token_endpoint: "https://issuer.example.com/token".to_string(),
+        };
+        let pkce = Pkce::generate();
+        let state = random_state();
+        let url = build_authorization_url(
+            &cfg,
+            "test-client-id",
+            "http://localhost:8080/callback",
+            &pkce,
+            &state,
+        )
+        .expect("build_authorization_url should succeed");
+
+        assert!(url.contains("response_type=code"), "missing response_type");
+        assert!(
+            url.contains("client_id=test-client-id"),
+            "missing client_id"
+        );
+        assert!(url.contains("code_challenge="), "missing code_challenge");
+        assert!(
+            url.contains("code_challenge_method=S256"),
+            "missing code_challenge_method"
+        );
+        assert!(url.contains(&format!("state={}", state)), "missing state");
+    }
+
+    #[test]
+    fn random_state_is_unique_and_url_safe() {
+        let a = random_state();
+        let b = random_state();
+        assert_ne!(a, b, "random states should be unique");
+        assert!(
+            a.chars()
+                .all(|c| matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_')),
+            "state contains non-URL-safe characters"
+        );
+        assert!(
+            b.chars()
+                .all(|c| matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_')),
+            "state contains non-URL-safe characters"
+        );
     }
 }
