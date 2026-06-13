@@ -28,6 +28,7 @@ enum Cli {
 }
 
 fn main() -> Result<()> {
+    let _config = config::Config::load(None, None, None, None)?;
     let cli = Cli::parse();
     match cli {
         Cli::Verify(args) => verify::run(args),
