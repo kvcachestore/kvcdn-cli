@@ -8,7 +8,7 @@ use url::Url;
 pub struct CallbackServer {
     pub redirect_uri: String,
     rx: Receiver<Result<String>>,
-    _handle: thread::JoinHandle<()>,
+    handle: thread::JoinHandle<()>,
 }
 
 #[allow(dead_code)]
@@ -42,9 +42,15 @@ impl CallbackServer {
                 let pairs: std::collections::HashMap<_, _> =
                     parsed.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
 
-                let response = if pairs.get("state") != Some(&expected_state) {
-                    Response::from_string("state mismatch").with_status_code(400)
-                } else if let Some(code) = pairs.get("code") {
+                if pairs.get("state") != Some(&expected_state) {
+                    if let Some(sender) = tx.take() {
+                        let _ = sender.send(Err(anyhow!("state mismatch")));
+                    }
+                    let _ = request.respond(Response::from_string("state mismatch").with_status_code(400));
+                    break;
+                }
+
+                let response = if let Some(code) = pairs.get("code") {
                     if let Some(sender) = tx.take() {
                         let _ = sender.send(Ok(code.clone()));
                     }
@@ -55,6 +61,9 @@ impl CallbackServer {
                     }
                     Response::from_string(format!("error: {error}")).with_status_code(400)
                 } else {
+                    if let Some(sender) = tx.take() {
+                        let _ = sender.send(Err(anyhow!("missing code or error")));
+                    }
                     Response::from_string("missing code or error").with_status_code(400)
                 };
                 let _ = request.respond(response);
@@ -65,16 +74,21 @@ impl CallbackServer {
         Ok(Self {
             redirect_uri,
             rx,
-            _handle: handle,
+            handle,
         })
     }
 
     /// Block until a callback is received.
     pub fn wait(self) -> Result<String> {
-        self.rx
+        let result = self
+            .rx
             .recv()
             .context("callback server channel closed")?
-            .context("callback error")
+            .context("callback error");
+        self.handle
+            .join()
+            .map_err(|_| anyhow!("callback server thread panicked"))?;
+        result
     }
 }
 
@@ -88,5 +102,47 @@ mod tests {
         assert!(server.redirect_uri.starts_with("http://127.0.0.1:"));
         assert!(server.redirect_uri.contains("/callback"));
         drop(server);
+    }
+
+    #[test]
+    fn callback_returns_code() {
+        let server = CallbackServer::start("state123").unwrap();
+        let uri = server.redirect_uri.clone();
+        let request_handle = std::thread::spawn(move || {
+            let url = format!("{uri}?code=abc&state=state123");
+            let resp = reqwest::blocking::get(&url).unwrap();
+            assert!(resp.status().is_success());
+        });
+        let code = server.wait().unwrap();
+        assert_eq!(code, "abc");
+        request_handle.join().unwrap();
+    }
+
+    #[test]
+    fn callback_rejects_state_mismatch() {
+        let server = CallbackServer::start("state123").unwrap();
+        let uri = server.redirect_uri.clone();
+        let request_handle = std::thread::spawn(move || {
+            let url = format!("{uri}?code=abc&state=wrong");
+            let resp = reqwest::blocking::get(&url).unwrap();
+            assert_eq!(resp.status().as_u16(), 400);
+        });
+        let err = server.wait().unwrap_err();
+        assert!(format!("{err:#}").contains("state mismatch"));
+        request_handle.join().unwrap();
+    }
+
+    #[test]
+    fn callback_returns_oidc_error() {
+        let server = CallbackServer::start("state123").unwrap();
+        let uri = server.redirect_uri.clone();
+        let request_handle = std::thread::spawn(move || {
+            let url = format!("{uri}?error=access_denied&state=state123");
+            let resp = reqwest::blocking::get(&url).unwrap();
+            assert_eq!(resp.status().as_u16(), 400);
+        });
+        let err = server.wait().unwrap_err();
+        assert!(format!("{err:#}").contains("access_denied"));
+        request_handle.join().unwrap();
     }
 }
