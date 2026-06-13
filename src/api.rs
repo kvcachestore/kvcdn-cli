@@ -4,6 +4,7 @@ use crate::token_store::{TokenStore, Tokens};
 use anyhow::{anyhow, Context, Result};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)]
@@ -29,6 +30,7 @@ pub struct ApiClient {
     cfg: Config,
     tokens: Tokens,
     key: Key,
+    store_dir: PathBuf,
 }
 
 #[allow(dead_code)]
@@ -40,17 +42,30 @@ impl ApiClient {
         let tokens = store
             .load(&key)?
             .ok_or_else(|| anyhow!("not logged in; run `kvcdn login`"))?;
-        Ok(Self { cfg, tokens, key })
+        Ok(Self {
+            cfg,
+            tokens,
+            key,
+            store_dir,
+        })
     }
 
-    #[doc(hidden)]
-    pub fn new_with_store_dir(cfg: Config, store_dir: &std::path::Path) -> Result<Self> {
+    #[cfg(test)]
+    pub fn new_with_key_and_store_dir(
+        cfg: Config,
+        key: Key,
+        store_dir: &std::path::Path,
+    ) -> Result<Self> {
         let store = TokenStore::new(store_dir);
-        let key = crate::crypto::load_or_create_key()?;
         let tokens = store
             .load(&key)?
             .ok_or_else(|| anyhow!("not logged in; run `kvcdn login`"))?;
-        Ok(Self { cfg, tokens, key })
+        Ok(Self {
+            cfg,
+            tokens,
+            key,
+            store_dir: store_dir.to_path_buf(),
+        })
     }
 
     pub fn init_upload(&mut self, project: &str, meta: &UploadMeta) -> Result<UploadInitResponse> {
@@ -125,8 +140,7 @@ impl ApiClient {
             .expires_in
             .map(|s| Utc::now() + ChronoDuration::seconds(s as i64));
 
-        let store_dir = TokenStore::default_dir()?;
-        let store = TokenStore::new(&store_dir);
+        let store = TokenStore::new(&self.store_dir);
         store
             .save(&self.tokens, &self.key)
             .context("failed to save refreshed tokens")?;
@@ -149,10 +163,61 @@ fn upload_init_url(api_url: &str, project: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use crate::crypto::random_key;
+    use crate::token_store::{TokenStore, Tokens};
+    use chrono::{Duration as ChronoDuration, Utc};
+
     #[test]
-    fn upload_request_body_has_name_and_sha256() {
+    fn api_client_refreshes_expired_token_and_initiates_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = random_key();
+        let store = TokenStore::new(dir.path());
+        let tokens = Tokens {
+            access_token: "old_token".to_string(),
+            refresh_token: Some("refresh_token_123".to_string()),
+            expires_at: Some(Utc::now() - ChronoDuration::seconds(10)),
+        };
+        store.save(&tokens, &key).unwrap();
+
+        let mut server = mockito::Server::new();
+        let base = server.url();
+
+        let _discovery = server
+            .mock("GET", "/.well-known/openid-configuration")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{"authorization_endpoint":"{base}/auth","token_endpoint":"{base}/token"}}"#
+            ))
+            .create();
+
+        let _refresh = server
+            .mock("POST", "/token")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"access_token":"new_token","expires_in":3600}"#)
+            .create();
+
+        let _init = server
+            .mock("POST", "/v1/projects/default/artifacts")
+            .match_header("authorization", "Bearer new_token")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"artifact_id":"abc","upload_url":"https://example.com/upload"}"#)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+        )
+        .unwrap();
+
+        let mut client = ApiClient::new_with_key_and_store_dir(cfg, key, dir.path()).unwrap();
         let meta = UploadMeta {
-            name: "foo".to_string(),
+            name: "test".to_string(),
             size_bytes: 100,
             sha256: "abc".to_string(),
             dtype: "F16".to_string(),
@@ -160,9 +225,10 @@ mod tests {
             num_layers: 28,
             quantized: false,
         };
-        let body = serde_json::to_value(&meta).unwrap();
-        assert_eq!(body["name"], "foo");
-        assert_eq!(body["sha256"], "abc");
+        let resp = client.init_upload("default", &meta).unwrap();
+
+        assert_eq!(resp.artifact_id, "abc");
+        assert_eq!(resp.upload_url, "https://example.com/upload");
     }
 
     #[test]
