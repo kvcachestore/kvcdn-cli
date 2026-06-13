@@ -13,6 +13,7 @@ mod prefill;
 mod quant;
 mod qwen3_model;
 mod token_store;
+mod oidc;
 mod verify;
 
 use anyhow::Result;
