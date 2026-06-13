@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -182,6 +183,55 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
     };
 
     Ok((layers, artifact))
+}
+
+#[derive(Debug, Deserialize)]
+struct HeaderTensorInfo {
+    dtype: String,
+    shape: Vec<usize>,
+}
+
+/// Read only the safetensors header to infer artifact metadata without
+/// loading any tensor data into memory or onto a device.
+pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
+    let path = path.as_ref();
+    let mut file = File::open(path)?;
+
+    let mut len_buf = [0u8; 8];
+    file.read_exact(&mut len_buf)?;
+    let header_len = u64::from_le_bytes(len_buf) as usize;
+
+    let mut header_buf = vec![0u8; header_len];
+    file.read_exact(&mut header_buf)?;
+    let header: HashMap<String, HeaderTensorInfo> = serde_json::from_slice(&header_buf)?;
+
+    let quantized = header.contains_key("k_0_q") || header.contains_key("k_0_s");
+    let num_layers = if quantized {
+        (0..).take_while(|i| header.contains_key(&format!("k_{}_q", i))).count()
+    } else {
+        (0..).take_while(|i| header.contains_key(&format!("k_{}", i))).count()
+    };
+    if num_layers == 0 {
+        anyhow::bail!("no KV tensors found in artifact");
+    }
+
+    let first_key = if header.contains_key("k_0_q") { "k_0_q" } else { "k_0" };
+    let first = header
+        .get(first_key)
+        .ok_or_else(|| anyhow::anyhow!("missing first KV tensor {}", first_key))?;
+
+    let num_tokens = first.shape.get(2).copied().unwrap_or(0);
+    let dtype = first.dtype.clone();
+    let nbytes = file.metadata()?.len();
+
+    Ok(KVArtifact {
+        model_name: "unknown".to_string(),
+        num_layers,
+        num_tokens,
+        dtype,
+        nbytes,
+        quantized,
+    })
 }
 
 fn parse_dtype(s: &str) -> Result<DType> {

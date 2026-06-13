@@ -4,45 +4,53 @@ use crate::kv_io;
 use anyhow::{Context, Result};
 use indicatif::{ProgressBar, ProgressStyle};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 
 pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let cfg = Config::load(args.api_url, None, None, None)?;
     let project = args.project.unwrap_or(cfg.default_project.clone());
     let path = &args.path;
 
-    let file = File::open(path).with_context(|| format!("failed to open {path}"))?;
-    let size_bytes = fs::metadata(path)?.len();
+    let mut file = File::open(path).with_context(|| format!("failed to open {path}"))?;
+    let size_bytes = file.metadata()?.len();
 
-    let mut reader = std::io::BufReader::new(file);
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 { break; }
-        hasher.update(&buf[..n]);
-    }
-    let sha256 = hex::encode(hasher.finalize());
+    // Hash and read metadata using the same file handle.
+    let meta = {
+        let mut reader = std::io::BufReader::new(&file);
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let sha256 = hex::encode(hasher.finalize());
 
-    // Read artifact metadata to populate upload fields.
-    let (_, artifact) = kv_io::load_kv(path, &crate::common::pick_device()?)?;
+        let artifact = kv_io::read_kv_metadata(path)
+            .with_context(|| format!("failed to read artifact metadata from {path}"))?;
 
-    let mut client = ApiClient::new(cfg)?;
-    let meta = UploadMeta {
-        name: args.name,
-        size_bytes,
-        sha256,
-        dtype: artifact.dtype,
-        num_tokens: artifact.num_tokens,
-        num_layers: artifact.num_layers,
-        quantized: artifact.quantized,
+        UploadMeta {
+            name: args.name,
+            size_bytes,
+            sha256,
+            dtype: artifact.dtype,
+            num_tokens: artifact.num_tokens,
+            num_layers: artifact.num_layers,
+            quantized: artifact.quantized,
+        }
     };
 
-    let init = client.init_upload(&project, &meta)?;
+    let mut client = ApiClient::new(cfg)?;
+    let init = client
+        .init_upload(&project, &meta)
+        .context("failed to initiate upload")?;
     println!("uploading to {}", init.upload_url);
 
-    let file = File::open(path).with_context(|| format!("failed to re-open {path}"))?;
+    file.seek(SeekFrom::Start(0))?;
+
     let pb = ProgressBar::new(size_bytes);
     pb.set_style(
         ProgressStyle::default_bar()
@@ -56,13 +64,13 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         .build()?;
     let resp = http
         .put(&init.upload_url)
-        .header("Content-Length", size_bytes)
         .body(reqwest::blocking::Body::sized(reader, size_bytes))
         .send()
-        .context("PUT artifact to upload URL")?;
+        .context("failed to upload artifact")?;
 
     if !resp.status().is_success() {
         let text = resp.text().unwrap_or_default();
+        pb.abandon_with_message("upload failed");
         anyhow::bail!("upload failed: {}", text);
     }
 
