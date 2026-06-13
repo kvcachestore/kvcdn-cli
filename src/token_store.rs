@@ -26,9 +26,8 @@ impl TokenStore {
         }
     }
 
-    #[allow(dead_code)]
     pub fn default_dir() -> Result<PathBuf> {
-        let config_dir = dirs::config_dir().context("could not determine config directory")?;
+        let config_dir = dirs::config_dir().context("failed to determine config directory")?;
         Ok(config_dir.join("kvcdn"))
     }
 
@@ -38,7 +37,7 @@ impl TokenStore {
             return Ok(None);
         }
         let ciphertext = fs::read(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
+            .with_context(|| format!("failed to read credentials: {}", path.display()))?;
         let plaintext = crypto::decrypt(&ciphertext, key)
             .context("failed to decrypt credentials")?;
         let tokens: Tokens = serde_json::from_slice(&plaintext)
@@ -48,14 +47,14 @@ impl TokenStore {
 
     pub fn save(&self, tokens: &Tokens, key: &Key) -> Result<()> {
         fs::create_dir_all(&self.base_dir)
-            .context("creating credentials directory")?;
+            .context("failed to create credentials directory")?;
         let plaintext = serde_json::to_vec(tokens)
-            .context("serializing tokens")?;
+            .context("failed to serialize tokens")?;
         let ciphertext = crypto::encrypt(&plaintext, key)
-            .context("encrypting tokens")?;
+            .context("failed to encrypt tokens")?;
         let path = self.base_dir.join("credentials.enc");
         fs::write(&path, ciphertext)
-            .with_context(|| format!("writing {}", path.display()))?;
+            .with_context(|| format!("failed to write credentials: {}", path.display()))?;
         Ok(())
     }
 
@@ -63,7 +62,7 @@ impl TokenStore {
         let path = self.base_dir.join("credentials.enc");
         if path.exists() {
             fs::remove_file(&path)
-                .with_context(|| format!("removing {}", path.display()))?;
+                .with_context(|| format!("failed to remove credentials: {}", path.display()))?;
         }
         Ok(())
     }
@@ -87,6 +86,7 @@ mod tests {
         let loaded = store.load(&key).unwrap().unwrap();
         assert_eq!(loaded.access_token, "acc");
         assert_eq!(loaded.refresh_token, Some("ref".to_string()));
+        assert_eq!(loaded.expires_at, tokens.expires_at);
     }
 
     #[test]
@@ -114,6 +114,14 @@ mod tests {
     }
 
     #[test]
+    fn delete_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(dir.path());
+        store.delete().unwrap();
+        assert!(store.load(&crate::crypto::random_key()).unwrap().is_none());
+    }
+
+    #[test]
     fn load_with_wrong_key_fails() {
         let dir = tempfile::tempdir().unwrap();
         let key = crate::crypto::random_key();
@@ -136,6 +144,19 @@ mod tests {
         fs::create_dir_all(dir.path()).unwrap();
         let path = dir.path().join("credentials.enc");
         fs::write(&path, b"not valid encrypted data").unwrap();
+        assert!(store.load(&key).is_err());
+    }
+
+    #[test]
+    fn load_malformed_json_after_decrypt_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = crate::crypto::random_key();
+        let store = TokenStore::new(dir.path());
+        fs::create_dir_all(dir.path()).unwrap();
+        let plaintext = b"this is not valid json";
+        let ciphertext = crate::crypto::encrypt(plaintext, &key).unwrap();
+        let path = dir.path().join("credentials.enc");
+        fs::write(&path, ciphertext).unwrap();
         assert!(store.load(&key).is_err());
     }
 }
