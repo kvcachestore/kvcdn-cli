@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::qwen3_model::KVCache;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KVArtifact {
     pub model_name: String,
     pub num_layers: usize,
@@ -29,8 +29,8 @@ impl KVArtifact {
 
 fn write_meta<P: AsRef<Path>>(path: P, artifact: &KVArtifact) -> Result<()> {
     let meta_path = KVArtifact::meta_path(&path);
-    let text = serde_json::to_string_pretty(artifact)?;
-    fs::write(&meta_path, text).with_context(|| format!("writing {}", meta_path.display()))?;
+    let bytes = serde_json::to_vec_pretty(artifact)?;
+    fs::write(&meta_path, bytes).with_context(|| format!("writing {}", meta_path.display()))?;
     Ok(())
 }
 
@@ -160,19 +160,18 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
     if num_layers == 0 {
         anyhow::bail!("no KV tensors found in artifact");
     }
+
+    if let Some(artifact) = meta {
+        return Ok((layers, artifact));
+    }
+
     let num_tokens = layers[0].0.dim(2)?;
     let dtype = format!("{:?}", layers[0].0.dtype());
     let nbytes = fs::metadata(path)?.len();
 
-    let artifact = match meta {
-        Some(mut a) => {
-            a.nbytes = nbytes;
-            a.num_layers = num_layers;
-            a.num_tokens = num_tokens;
-            a.dtype = dtype;
-            a
-        }
-        None => KVArtifact {
+    Ok((
+        layers,
+        KVArtifact {
             model_name: "unknown".to_string(),
             num_layers,
             num_tokens,
@@ -180,9 +179,7 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
             nbytes,
             quantized: false,
         },
-    };
-
-    Ok((layers, artifact))
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,10 +188,29 @@ struct HeaderTensorInfo {
     shape: Vec<usize>,
 }
 
+/// Determine the dtype string to report for a quantized artifact when only the
+/// safetensors header is available. The header stores the quantized storage
+/// dtype (U8/I8), not the original target dtype, so this is a best-effort
+/// fallback used only when no JSON sidecar exists.
+fn quant_header_dtype(header_dtype: &str) -> String {
+    match header_dtype {
+        "U8" => "U8".to_string(),
+        "I8" => "I8".to_string(),
+        _ => "I8".to_string(),
+    }
+}
+
 /// Read only the safetensors header to infer artifact metadata without
 /// loading any tensor data into memory or onto a device.
 pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
     let path = path.as_ref();
+
+    // Prefer the JSON sidecar if present; it carries the authoritative dtype
+    // (especially important for quantized artifacts).
+    if let Some(artifact) = read_meta(path)? {
+        return Ok(artifact);
+    }
+
     let mut file = File::open(path)?;
 
     let mut len_buf = [0u8; 8];
@@ -203,25 +219,57 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
 
     let mut header_buf = vec![0u8; header_len];
     file.read_exact(&mut header_buf)?;
-    let header: HashMap<String, HeaderTensorInfo> = serde_json::from_slice(&header_buf)?;
+    let header: HashMap<String, serde_json::Value> = serde_json::from_slice(&header_buf)?;
 
-    let quantized = header.contains_key("k_0_q") || header.contains_key("k_0_s");
+    let mut tensors: HashMap<String, HeaderTensorInfo> = HashMap::new();
+    for (key, value) in header {
+        if key == "__metadata__" {
+            continue;
+        }
+        let Some(obj) = value.as_object() else {
+            continue;
+        };
+        if !(obj.contains_key("dtype") && obj.contains_key("shape") && obj.contains_key("data_offsets")) {
+            continue;
+        }
+        let dtype = obj
+            .get("dtype")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let shape = obj
+            .get("shape")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_u64().map(|n| n as usize))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        tensors.insert(key, HeaderTensorInfo { dtype, shape });
+    }
+
+    let quantized = tensors.contains_key("k_0_q") || tensors.contains_key("k_0_s");
     let num_layers = if quantized {
-        (0..).take_while(|i| header.contains_key(&format!("k_{}_q", i))).count()
+        (0..).take_while(|i| tensors.contains_key(&format!("k_{}_q", i))).count()
     } else {
-        (0..).take_while(|i| header.contains_key(&format!("k_{}", i))).count()
+        (0..).take_while(|i| tensors.contains_key(&format!("k_{}", i))).count()
     };
     if num_layers == 0 {
         anyhow::bail!("no KV tensors found in artifact");
     }
 
-    let first_key = if header.contains_key("k_0_q") { "k_0_q" } else { "k_0" };
-    let first = header
+    let first_key = if tensors.contains_key("k_0_q") { "k_0_q" } else { "k_0" };
+    let first = tensors
         .get(first_key)
         .ok_or_else(|| anyhow::anyhow!("missing first KV tensor {}", first_key))?;
 
     let num_tokens = first.shape.get(2).copied().unwrap_or(0);
-    let dtype = first.dtype.clone();
+    let dtype = if quantized {
+        quant_header_dtype(&first.dtype)
+    } else {
+        first.dtype.clone()
+    };
     let nbytes = file.metadata()?.len();
 
     Ok(KVArtifact {
@@ -240,5 +288,126 @@ fn parse_dtype(s: &str) -> Result<DType> {
         "F32" => Ok(DType::F32),
         "BF16" => Ok(DType::BF16),
         other => anyhow::bail!("unsupported target dtype for quantized artifact: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candle_core::{Device, Tensor};
+
+    fn make_cache(layers: usize, tokens: usize) -> KVCache {
+        let dev = Device::Cpu;
+        (0..layers)
+            .map(|_| {
+                let k = Tensor::zeros((1, 4, tokens, 16), DType::F16, &dev).unwrap();
+                let v = Tensor::zeros((1, 4, tokens, 16), DType::F16, &dev).unwrap();
+                (k, v)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn save_and_load_kv_sidecar() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("artifact.safetensors");
+        let cache = make_cache(3, 17);
+        let saved = save_kv(&cache, &path, "test-model")?;
+        assert_eq!(saved.num_layers, 3);
+        assert_eq!(saved.num_tokens, 17);
+        assert_eq!(saved.dtype, "F16");
+        assert!(!saved.quantized);
+        assert!(path.with_extension("safetensors.json").exists());
+
+        let (loaded, artifact) = load_kv(&path, &Device::Cpu)?;
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(artifact.model_name, "test-model");
+        assert_eq!(artifact.num_layers, 3);
+        assert_eq!(artifact.num_tokens, 17);
+        assert_eq!(artifact.dtype, "F16");
+        assert!(!artifact.quantized);
+
+        let header_meta = read_kv_metadata(&path)?;
+        assert_eq!(header_meta, artifact);
+        Ok(())
+    }
+
+    #[test]
+    fn save_and_load_quantized_kv_sidecar() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("q_artifact.safetensors");
+        let cache = make_cache(2, 11);
+        let quantized = crate::kv_quant::quantize_kv(&cache)?;
+        let saved = save_quantized_kv(&quantized, &path, "q-model", DType::F16)?;
+        assert_eq!(saved.num_layers, 2);
+        assert_eq!(saved.num_tokens, 11);
+        assert_eq!(saved.dtype, "F16");
+        assert!(saved.quantized);
+
+        let (loaded, artifact) = load_kv(&path, &Device::Cpu)?;
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(artifact.model_name, "q-model");
+        assert_eq!(artifact.dtype, "F16");
+        assert!(artifact.quantized);
+
+        let header_meta = read_kv_metadata(&path)?;
+        assert_eq!(header_meta, artifact);
+        Ok(())
+    }
+
+    #[test]
+    fn read_kv_metadata_header_fallback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("legacy.safetensors");
+        let cache = make_cache(4, 23);
+        candle_core::safetensors::save(
+            &cache
+                .iter()
+                .enumerate()
+                .flat_map(|(i, (k, v))| {
+                    [
+                        (format!("k_{i}"), k.clone()),
+                        (format!("v_{i}"), v.clone()),
+                    ]
+                })
+                .collect::<HashMap<String, Tensor>>(),
+            &path,
+        )?;
+
+        let meta = read_kv_metadata(&path)?;
+        assert_eq!(meta.num_layers, 4);
+        assert_eq!(meta.num_tokens, 23);
+        assert_eq!(meta.dtype, "F16");
+        assert!(!meta.quantized);
+        Ok(())
+    }
+
+    #[test]
+    fn read_kv_metadata_quantized_header_fallback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("legacy_q.safetensors");
+        let cache = make_cache(2, 7);
+        let quantized = crate::kv_quant::quantize_kv(&cache)?;
+        let tensors: HashMap<String, Tensor> = quantized
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (k_s, k_q, v_s, v_q))| {
+                [
+                    (format!("k_{i}_q"), k_q.clone()),
+                    (format!("k_{i}_s"), k_s.clone()),
+                    (format!("v_{i}_q"), v_q.clone()),
+                    (format!("v_{i}_s"), v_s.clone()),
+                ]
+            })
+            .collect();
+        candle_core::safetensors::save(&tensors, &path)?;
+
+        let meta = read_kv_metadata(&path)?;
+        assert_eq!(meta.num_layers, 2);
+        assert_eq!(meta.num_tokens, 7);
+        assert!(meta.quantized);
+        // Without a sidecar the header only knows the quantized storage dtype.
+        assert_eq!(meta.dtype, "U8");
+        Ok(())
     }
 }
