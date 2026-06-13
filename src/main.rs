@@ -1,4 +1,5 @@
 mod benchmark;
+mod callback_server;
 mod cli;
 mod common;
 mod config;
