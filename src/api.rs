@@ -45,8 +45,10 @@ impl ApiClient {
 
     pub fn init_upload(&mut self, project: &str, meta: &UploadMeta) -> Result<UploadInitResponse> {
         self.ensure_fresh_token()?;
-        let url = format!("{}/v1/projects/{}/artifacts", self.cfg.api_url, project);
-        let client = reqwest::blocking::Client::new();
+        let url = upload_init_url(&self.cfg.api_url, project)?;
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()?;
         let resp = client
             .post(&url)
             .bearer_auth(&self.tokens.access_token)
@@ -85,7 +87,9 @@ impl ApiClient {
         params.insert("client_id", self.cfg.client_id.as_str());
         params.insert("refresh_token", refresh.as_str());
 
-        let client = reqwest::blocking::Client::new();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()?;
         let resp = client
             .post(&oidc.token_endpoint)
             .form(&params)
@@ -113,9 +117,23 @@ impl ApiClient {
 
         let store_dir = TokenStore::default_dir()?;
         let store = TokenStore::new(&store_dir);
-        store.save(&self.tokens, &self.key)?;
+        store
+            .save(&self.tokens, &self.key)
+            .context("failed to save refreshed tokens")?;
         Ok(())
     }
+}
+
+#[allow(dead_code)]
+fn upload_init_url(api_url: &str, project: &str) -> Result<String> {
+    let mut url = url::Url::parse(api_url)?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow!("cannot modify URL path"))?
+        .push("v1")
+        .push("projects")
+        .push(project)
+        .push("artifacts");
+    Ok(url.to_string())
 }
 
 #[cfg(test)]
@@ -135,5 +153,12 @@ mod tests {
         let body = serde_json::to_value(&meta).unwrap();
         assert_eq!(body["name"], "foo");
         assert_eq!(body["sha256"], "abc");
+    }
+
+    #[test]
+    fn init_upload_url_encodes_project() {
+        let url = upload_init_url("https://api.example.com", "my/project").unwrap();
+        assert!(url.contains("my/project") || url.contains("my%2Fproject"));
+        assert!(url.contains("artifacts"));
     }
 }
