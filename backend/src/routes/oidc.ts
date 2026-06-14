@@ -1,0 +1,132 @@
+import type { FastifyInstance } from "fastify";
+import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
+import { exportJWK, SignJWT } from "jose";
+import type { JWK } from "jose";
+
+export interface OidcKeyPair {
+  privateKey: ReturnType<typeof createPrivateKey>;
+  publicJwk: JWK;
+  kid: string;
+}
+
+let keyPairPromise: Promise<OidcKeyPair> | undefined;
+
+export async function getOidcKeyPair(): Promise<OidcKeyPair> {
+  if (!keyPairPromise) {
+    keyPairPromise = generateKeyPair();
+  }
+  return keyPairPromise;
+}
+
+async function generateKeyPair(): Promise<OidcKeyPair> {
+  const { privateKey: pemPrivate, publicKey: pemPublic } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+
+  const privateKey = createPrivateKey(pemPrivate);
+  const baseJwk = await exportJWK(createPublicKey(pemPublic));
+  const publicJwk: JWK = {
+    ...baseJwk,
+    kty: "RSA",
+    kid: "kvcdn-oidc-key-1",
+    use: "sig",
+    alg: "RS256",
+  };
+
+  return { privateKey, publicJwk, kid: publicJwk.kid! };
+}
+
+export async function signAccessToken(issuer: string, clientId: string, subject: string): Promise<string> {
+  const { privateKey, kid } = await getOidcKeyPair();
+  return new SignJWT({ sub: subject, aud: clientId, iss: issuer })
+    .setProtectedHeader({ alg: "RS256", kid, typ: "JWT" })
+    .setIssuedAt()
+    .setExpirationTime("1h")
+    .sign(privateKey);
+}
+
+interface TokenBody {
+  grant_type?: string;
+  code?: string;
+  redirect_uri?: string;
+  code_verifier?: string;
+  client_id?: string;
+}
+
+export async function oidcRoutes(fastify: FastifyInstance): Promise<void> {
+  fastify.addContentTypeParser(
+    "application/x-www-form-urlencoded",
+    { parseAs: "string" },
+    (_request, payload, done) => {
+      const params = new URLSearchParams(payload as string);
+      const result: Record<string, string> = {};
+      for (const [key, value] of params) {
+        result[key] = value;
+      }
+      done(null, result);
+    }
+  );
+
+  fastify.get("/.well-known/openid-configuration", async (request, reply) => {
+    const issuerUrl = buildIssuerUrl(request);
+    return reply.send({
+      issuer: issuerUrl,
+      authorization_endpoint: `${issuerUrl}/auth`,
+      token_endpoint: `${issuerUrl}/token`,
+      jwks_uri: `${issuerUrl}/keys`,
+      response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      subject_types_supported: ["public"],
+      id_token_signing_alg_values_supported: ["RS256"],
+      token_endpoint_auth_methods_supported: ["none"],
+    });
+  });
+
+  fastify.get("/keys", async (_request, reply) => {
+    const { publicJwk } = await getOidcKeyPair();
+    return reply.send({ keys: [publicJwk] });
+  });
+
+  fastify.get("/auth", async (request, reply) => {
+    const { state, redirect_uri: redirectUri } = request.query as Record<string, string>;
+    if (!redirectUri) {
+      return reply.status(400).send({ error: "missing redirect_uri" });
+    }
+    const code = "mock-auth-code-" + Math.random().toString(36).slice(2);
+    const separator = redirectUri.includes("?") ? "&" : "?";
+    return reply.redirect(`${redirectUri}${separator}code=${encodeURIComponent(code)}&state=${encodeURIComponent(state ?? "")}`);
+  });
+
+  fastify.post<{
+    Body: TokenBody;
+  }>("/token", async (request, reply) => {
+    const { grant_type: grantType, code } = request.body;
+    if (grantType !== "authorization_code") {
+      return reply.status(400).send({ error: "unsupported_grant_type" });
+    }
+    if (!code || !code.startsWith("mock-auth-code-")) {
+      return reply.status(400).send({ error: "invalid_grant" });
+    }
+
+    const issuerUrl = buildIssuerUrl(request);
+    const clientId = process.env.KVCDN_CLIENT_ID ?? "kvcdn-cli";
+    const accessToken = await signAccessToken(issuerUrl, clientId, "kvcdn-user");
+
+    return reply.send({
+      access_token: accessToken,
+      token_type: "Bearer",
+      expires_in: 3600,
+      refresh_token: "mock-refresh-token",
+    });
+  });
+}
+
+function buildIssuerUrl(request: { protocol: string; hostname: string; port?: number | string | null }): string {
+  const configured = process.env.KVCDN_ISSUER_URL;
+  if (configured) return configured.replace(/\/$/, "");
+  const port = request.port;
+  const portSuffix = port && String(port) !== "80" && String(port) !== "443" ? `:${port}` : "";
+  return `${request.protocol}://${request.hostname}${portSuffix}/oidc`;
+}

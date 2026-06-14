@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::PathBuf;
 
 use anyhow::Result;
 use candle_core::DType;
@@ -8,6 +9,7 @@ use crate::continue_mod::generate;
 use crate::kv_io;
 use crate::kv_quant::{max_quant_error, quantize_kv};
 use crate::model::{DEFAULT_REVISION, load_model};
+use crate::output::resolve_output_path;
 use crate::prefill::prefill;
 
 fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: bool) -> Vec<u32> {
@@ -40,8 +42,11 @@ pub fn run(args: QuantArgs) -> Result<()> {
     // Prefill context and save original KV artifact.
     bundle.model.clear_kv_cache();
     let cache = prefill(&mut bundle, &ctx_tokens)?;
-    fs::create_dir_all("results")?;
-    let orig_art = kv_io::save_kv(&cache, &args.input, &args.model)?;
+    let input_path = resolve_output_path("quant", &args.model, &args.input, "kv")?;
+    if let Some(parent) = input_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let orig_art = kv_io::save_kv(&cache, &input_path, &args.model)?;
     println!(
         "saved original KV: {} tokens, {} layers, {:.2} MB, dtype={}",
         orig_art.num_tokens,
@@ -49,10 +54,20 @@ pub fn run(args: QuantArgs) -> Result<()> {
         orig_art.nbytes as f64 / 1e6,
         orig_art.dtype
     );
+    println!("input KV path: {}", input_path.display());
 
     // Quantize and save.
+    let output_path = match &args.output {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let mut p = input_path.clone().into_os_string();
+            p.push(".q8.kv");
+            PathBuf::from(p)
+        }
+    };
     let quantized = quantize_kv(&cache)?;
-    let q_art = kv_io::save_quantized_kv(&quantized, &args.output, &args.model, DType::F16)?;
+    let q_art = kv_io::save_quantized_kv(&quantized, &output_path, &args.model, DType::F16)?;
+    println!("output KV path: {}", output_path.display());
     println!(
         "saved quantized KV: {} tokens, {} layers, {:.2} MB, dtype={}",
         q_art.num_tokens,
@@ -71,12 +86,12 @@ pub fn run(args: QuantArgs) -> Result<()> {
 
     if args.verify {
         // Path A: original KV cache.
-        let (orig_cache, _) = kv_io::load_kv(&args.input, &bundle.device)?;
+        let (orig_cache, _) = kv_io::load_kv(&input_path, &bundle.device)?;
         bundle.model.set_kv_cache(orig_cache);
         let a = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
         // Path B: quantized -> dequantized KV cache.
-        let (q_cache, _) = kv_io::load_kv(&args.output, &bundle.device)?;
+        let (q_cache, _) = kv_io::load_kv(&output_path, &bundle.device)?;
         bundle.model.set_kv_cache(q_cache);
         let b = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 

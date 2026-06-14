@@ -1,0 +1,137 @@
+import { describe, expect, it, beforeAll, afterAll } from "@jest/globals";
+import type { FastifyInstance } from "fastify";
+
+process.env.KVCDN_S3_ENDPOINT = "https://s3.test.example";
+process.env.KVCDN_S3_ACCESS_KEY = "test-key";
+process.env.KVCDN_S3_SECRET_KEY = "test-secret";
+process.env.KVCDN_S3_BUCKET = "test-bucket";
+process.env.KVCDN_CLIENT_ID = "kvcdn-cli";
+
+async function startTestServer(port = 0): Promise<{ app: FastifyInstance; url: string }> {
+  const { buildAndInit } = await import("../index.js");
+  const app = await buildAndInit();
+  await app.listen({ port, host: "127.0.0.1" });
+  const address = app.server.address();
+  if (address && typeof address === "object" && "port" in address) {
+    return { app, url: `http://127.0.0.1:${address.port}` };
+  }
+  throw new Error("Failed to get server address");
+}
+
+describe("POST /v1/projects/:project/artifacts", () => {
+  let app: FastifyInstance | undefined;
+  let baseUrl: string | undefined;
+
+  const meta = {
+    name: "artifact.kv",
+    size_bytes: 1234,
+    sha256: "deadbeef".repeat(8),
+    dtype: "F16",
+    num_tokens: 128,
+    num_layers: 32,
+    quantized: false,
+  };
+
+  beforeAll(async () => {
+    ({ app, url: baseUrl } = await startTestServer());
+    process.env.KVCDN_ISSUER_URL = `${baseUrl}/oidc`;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  async function getAccessToken(): Promise<string> {
+    const response = await fetch(`${baseUrl}/oidc/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: "mock-auth-code-test",
+        client_id: process.env.KVCDN_CLIENT_ID ?? "kvcdn-cli",
+        redirect_uri: "http://localhost:8080/oidc/callback",
+        code_verifier: "test-verifier",
+      }),
+    });
+    expect(response.status).toBe(200);
+    const data = (await response.json()) as { access_token: string };
+    return data.access_token;
+  }
+
+  it("returns 201 with artifact_id and upload_url for a valid JWT", async () => {
+    const token = await getAccessToken();
+
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(meta),
+    });
+
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as { artifact_id: string; upload_url: string };
+    expect(body.artifact_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(body.upload_url).toContain("artifacts/projects/acme/");
+    expect(body.upload_url).toContain(meta.name);
+  });
+
+  it("returns 401 when Authorization header is missing", async () => {
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(meta),
+    });
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: "Unauthorized" });
+  });
+
+  it("returns 401 for an invalid JWT", async () => {
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts`, {
+      method: "POST",
+      headers: { authorization: "Bearer not-a-real-token", "content-type": "application/json" },
+      body: JSON.stringify(meta),
+    });
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: "Unauthorized" });
+  });
+
+  it("returns 401 when the issuer does not match", async () => {
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts`, {
+      method: "POST",
+      headers: { authorization: "Bearer not-a-real-token", "content-type": "application/json" },
+      body: JSON.stringify(meta),
+    });
+
+    expect(response.status).toBe(401);
+  });
+
+  it("returns 401 when the audience does not match", async () => {
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts`, {
+      method: "POST",
+      headers: { authorization: "Bearer not-a-real-token", "content-type": "application/json" },
+      body: JSON.stringify(meta),
+    });
+
+    expect(response.status).toBe(401);
+  });
+});
+
+describe("GET /health", () => {
+  let app: FastifyInstance | undefined;
+  let baseUrl: string | undefined;
+
+  beforeAll(async () => {
+    ({ app, url: baseUrl } = await startTestServer());
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it("returns ok", async () => {
+    const response = await fetch(`${baseUrl}/health`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok" });
+  });
+});

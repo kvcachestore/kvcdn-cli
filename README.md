@@ -20,6 +20,18 @@ No authentication is required for local generation, verification, quantization, 
 
 Run `kvcdn login` to authenticate. Use `kvcdn upload <artifact.kv> --name <name>` to store caches in your private hosted endpoint.
 
+## Local Kubernetes stack
+
+A self-contained local stack is available under `deploy/local/` for development and integration testing:
+
+```bash
+cargo test
+cd backend && npm test && cd ..
+./scripts/e2e-local.sh
+```
+
+This creates a `kind` cluster with a local registry, deploys MinIO and the kvcdn API, and runs an automated `login` + `upload` end-to-end test. See `deploy/local/README.md` for manual steps and troubleshooting.
+
 ## Build
 
 ```bash

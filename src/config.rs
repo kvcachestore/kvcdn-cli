@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::path::Path;
 
-const DEFAULT_API_URL: &str = "https://api.kvcdn.example.com";
+const DEFAULT_API_URL: &str = "http://localhost:3000";
 const DEFAULT_ISSUER_URL: &str = "https://id.kvcdn.example.com";
 const DEFAULT_CLIENT_ID: &str = "kvcdn-cli";
 const DEFAULT_PROJECT: &str = "default";
@@ -14,10 +14,15 @@ pub struct Config {
     pub issuer_url: String,
     pub client_id: String,
     pub default_project: String,
+    pub api_key: Option<String>,
 }
 
 fn pick(cli: Option<String>, env: Option<String>, file: Option<String>, default: &str) -> String {
     cli.or(env).or(file).unwrap_or_else(|| default.to_string())
+}
+
+fn pick_optional(cli: Option<String>, env: Option<String>, file: Option<String>) -> Option<String> {
+    cli.or(env).or(file)
 }
 
 impl Config {
@@ -26,6 +31,7 @@ impl Config {
         cli_issuer_url: Option<String>,
         cli_client_id: Option<String>,
         cli_default_project: Option<String>,
+        cli_api_key: Option<String>,
     ) -> Result<Self> {
         Self::load_with_config_dir(
             dirs::config_dir().as_deref(),
@@ -33,6 +39,7 @@ impl Config {
             cli_issuer_url,
             cli_client_id,
             cli_default_project,
+            cli_api_key,
         )
     }
 
@@ -42,6 +49,7 @@ impl Config {
         cli_issuer_url: Option<String>,
         cli_client_id: Option<String>,
         cli_default_project: Option<String>,
+        cli_api_key: Option<String>,
     ) -> Result<Self> {
         let file_cfg = match config_dir {
             Some(dir) => Self::from_dir(dir),
@@ -76,6 +84,11 @@ impl Config {
                 env::var("KVCDN_DEFAULT_PROJECT").ok(),
                 file_cfg.as_ref().map(|c| c.default_project.clone()),
                 DEFAULT_PROJECT,
+            ),
+            api_key: pick_optional(
+                cli_api_key,
+                env::var("KVCDN_API_KEY").ok(),
+                file_cfg.as_ref().and_then(|c| c.api_key.clone()),
             ),
         })
     }
@@ -192,11 +205,13 @@ default_project = "custom-project"
         )
         .unwrap();
 
-        let cfg = Config::load_with_config_dir(Some(dir.path()), None, None, None, None).unwrap();
+        let cfg =
+            Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None).unwrap();
         assert_eq!(cfg.api_url, "https://api.custom.test");
         assert_eq!(cfg.issuer_url, "https://issuer.custom.test");
         assert_eq!(cfg.client_id, "custom-client");
         assert_eq!(cfg.default_project, "custom-project");
+        assert_eq!(cfg.api_key, None);
     }
 
     #[test]
@@ -210,10 +225,37 @@ default_project = "custom-project"
         assert!(Config::from_dir(dir.path()).is_err());
 
         // Config::load tolerates the error and falls back to defaults.
-        let cfg = Config::load_with_config_dir(Some(dir.path()), None, None, None, None).unwrap();
+        let cfg =
+            Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None).unwrap();
         assert_eq!(cfg.api_url, DEFAULT_API_URL);
         assert_eq!(cfg.issuer_url, DEFAULT_ISSUER_URL);
         assert_eq!(cfg.client_id, DEFAULT_CLIENT_ID);
         assert_eq!(cfg.default_project, DEFAULT_PROJECT);
+        assert_eq!(cfg.api_key, None);
+    }
+
+    #[test]
+    fn load_uses_api_key_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let kvcdn_dir = dir.path().join("kvcdn");
+        std::fs::create_dir(&kvcdn_dir).unwrap();
+        std::fs::write(
+            kvcdn_dir.join("config.toml"),
+            r#"api_url = "https://api.custom.test"
+api_key = "kv_file"
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load_with_config_dir(
+            Some(dir.path()),
+            None,
+            None,
+            None,
+            None,
+            Some("kv_cli".to_string()),
+        )
+        .unwrap();
+        assert_eq!(cfg.api_key, Some("kv_cli".to_string()));
     }
 }

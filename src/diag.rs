@@ -6,6 +6,7 @@ use candle_core::{DType, Tensor};
 use crate::cli::DiagArgs;
 use crate::kv_io;
 use crate::model::{DEFAULT_REVISION, load_model};
+use crate::output::resolve_output_path;
 
 fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: bool) -> Vec<u32> {
     tokenizer
@@ -40,10 +41,14 @@ pub fn run(args: DiagArgs) -> Result<()> {
     let input = Tensor::new(ctx_tokens.as_slice(), &bundle.device)?.unsqueeze(0)?;
     let _ = bundle.model.forward(&input, 0)?;
     let cache = bundle.model.get_kv_cache();
-    fs::create_dir_all("results")?;
-    kv_io::save_kv(&cache, "results/diag.kv", &args.model)?;
+    let kv_path = resolve_output_path("diag", &args.model, &args.output, "kv")?;
+    if let Some(parent) = kv_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    kv_io::save_kv(&cache, &kv_path, &args.model)?;
+    println!("diag KV path: {}", kv_path.display());
 
-    let (cache, _) = kv_io::load_kv("results/diag.kv", &bundle.device)?;
+    let (cache, _) = kv_io::load_kv(&kv_path, &bundle.device)?;
     bundle.model.set_kv_cache(cache);
     let input = Tensor::new(q_tokens.as_slice(), &bundle.device)?.unsqueeze(0)?;
     let logits_b = bundle.model.forward(&input, ctx_tokens.len())?;

@@ -229,7 +229,10 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
         let Some(obj) = value.as_object() else {
             continue;
         };
-        if !(obj.contains_key("dtype") && obj.contains_key("shape") && obj.contains_key("data_offsets")) {
+        if !(obj.contains_key("dtype")
+            && obj.contains_key("shape")
+            && obj.contains_key("data_offsets"))
+        {
             continue;
         }
         let dtype = obj
@@ -251,15 +254,23 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
 
     let quantized = tensors.contains_key("k_0_q") || tensors.contains_key("k_0_s");
     let num_layers = if quantized {
-        (0..).take_while(|i| tensors.contains_key(&format!("k_{}_q", i))).count()
+        (0..)
+            .take_while(|i| tensors.contains_key(&format!("k_{}_q", i)))
+            .count()
     } else {
-        (0..).take_while(|i| tensors.contains_key(&format!("k_{}", i))).count()
+        (0..)
+            .take_while(|i| tensors.contains_key(&format!("k_{}", i)))
+            .count()
     };
     if num_layers == 0 {
         anyhow::bail!("no KV tensors found in artifact");
     }
 
-    let first_key = if tensors.contains_key("k_0_q") { "k_0_q" } else { "k_0" };
+    let first_key = if tensors.contains_key("k_0_q") {
+        "k_0_q"
+    } else {
+        "k_0"
+    };
     let first = tensors
         .get(first_key)
         .ok_or_else(|| anyhow::anyhow!("missing first KV tensor {}", first_key))?;
@@ -365,10 +376,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .flat_map(|(i, (k, v))| {
-                    [
-                        (format!("k_{i}"), k.clone()),
-                        (format!("v_{i}"), v.clone()),
-                    ]
+                    [(format!("k_{i}"), k.clone()), (format!("v_{i}"), v.clone())]
                 })
                 .collect::<HashMap<String, Tensor>>(),
             &path,

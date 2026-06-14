@@ -1,10 +1,11 @@
+use crate::api_key::ApiKeyStore;
 use crate::token_store::TokenStore;
 use anyhow::Result;
 
 pub fn run(_args: crate::cli::LogoutArgs) -> Result<()> {
     let dir = TokenStore::default_dir()?;
-    let store = TokenStore::new(&dir);
-    store.delete()?;
+    TokenStore::new(&dir).delete()?;
+    ApiKeyStore::new(&dir).delete()?;
     println!("Logged out.");
     Ok(())
 }

@@ -29,3 +29,11 @@ paper/*.synctex.gz
 
 /target
 .worktrees/
+
+# Local kind cluster config
+.kind/
+
+# Backend build/runtime artifacts
+backend/node_modules/
+backend/dist/
+.omo/

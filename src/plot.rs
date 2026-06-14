@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use std::fs;
-use std::path::Path;
 
 #[derive(Debug)]
 pub struct BenchRow {
@@ -10,15 +9,17 @@ pub struct BenchRow {
     pub speedup: f64,
 }
 
+use crate::output::resolve_output_path;
+
 /// ASCII visualization of the amortized cost from reusing a KV cache.
 ///
 /// A full plotting backend (`plotters`) was avoided because it pulls in
 /// system-level font/fontconfig dependencies that are not guaranteed to be
 /// present in minimal build environments.  This keeps the crate self-contained
 /// and still gives an informative summary of the benchmark results.
-pub fn run<P: AsRef<Path>>(csv_path: P) -> Result<()> {
-    let text = fs::read_to_string(&csv_path)
-        .with_context(|| format!("reading {}", csv_path.as_ref().display()))?;
+pub fn run(csv_path: Option<&str>, model_name: &str) -> Result<()> {
+    let path = resolve_output_path("plot", model_name, &csv_path.map(String::from), "csv")?;
+    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
 
     let mut rows = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -46,7 +47,7 @@ pub fn run<P: AsRef<Path>>(csv_path: P) -> Result<()> {
     }
 
     if rows.is_empty() {
-        println!("No benchmark rows found in {}", csv_path.as_ref().display());
+        println!("No benchmark rows found in {}", path.display());
         return Ok(());
     }
 

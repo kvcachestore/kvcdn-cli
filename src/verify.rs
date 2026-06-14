@@ -7,6 +7,7 @@ use crate::cli::VerifyArgs;
 use crate::continue_mod::generate;
 use crate::kv_io;
 use crate::model::{DEFAULT_REVISION, load_model};
+use crate::output::resolve_output_path;
 use crate::prefill::prefill;
 
 fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: bool) -> Vec<u32> {
@@ -40,8 +41,11 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     bundle.model.clear_kv_cache();
     prefill(&mut bundle, &ctx_tokens)?;
     let cache = bundle.model.get_kv_cache();
-    fs::create_dir_all("results")?;
-    let art = kv_io::save_kv(&cache, &args.kv_path, &args.model)?;
+    let kv_path = resolve_output_path("verify", &args.model, &args.kv_path, "kv")?;
+    if let Some(parent) = kv_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let art = kv_io::save_kv(&cache, &kv_path, &args.model)?;
     println!(
         "saved KV: {} tokens, {} layers, {:.1} MB, dtype={}",
         art.num_tokens,
@@ -49,8 +53,9 @@ pub fn run(args: VerifyArgs) -> Result<()> {
         art.nbytes as f64 / 1e6,
         art.dtype
     );
+    println!("KV artifact path: {}", kv_path.display());
 
-    let (cache, _) = kv_io::load_kv(&args.kv_path, &bundle.device)?;
+    let (cache, _) = kv_io::load_kv(&kv_path, &bundle.device)?;
     bundle.model.set_kv_cache(cache);
     let b = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 

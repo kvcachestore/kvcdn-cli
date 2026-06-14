@@ -1,4 +1,5 @@
 mod api;
+mod api_key;
 mod benchmark;
 mod callback_server;
 mod cli;
@@ -13,6 +14,7 @@ mod login;
 mod logout;
 mod model;
 mod oidc;
+mod output;
 mod plot;
 mod prefill;
 mod quant;
@@ -35,6 +37,7 @@ enum Cli {
     Quant(cli::QuantArgs),
     Login(cli::LoginArgs),
     Logout(cli::LogoutArgs),
+    ApiKey(cli::ApiKeyArgs),
     Upload(cli::UploadArgs),
 }
 
@@ -44,10 +47,15 @@ fn main() -> Result<()> {
         Cli::Verify(args) => verify::run(args),
         Cli::Diag(args) => diag::run(args),
         Cli::Benchmark(args) => benchmark::run(args),
-        Cli::Plot(args) => plot::run(&args.csv_path),
+        Cli::Plot(args) => plot::run(args.csv_path.as_deref(), &args.model),
         Cli::Quant(args) => quant::run(args),
         Cli::Login(args) => login::run(args),
         Cli::Logout(args) => logout::run(args),
+        Cli::ApiKey(args) => match args.command {
+            cli::ApiKeyCommand::Set { key } => api_key::set(key),
+            cli::ApiKeyCommand::Verify { api_key, api_url } => api_key::verify(api_key, api_url),
+            cli::ApiKeyCommand::Clear => api_key::clear(),
+        },
         Cli::Upload(args) => upload::run(args),
     }
 }

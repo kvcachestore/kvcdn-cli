@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use tiny_http::{Response, Server};
@@ -39,14 +39,17 @@ impl CallbackServer {
                         continue;
                     }
                 };
-                let pairs: std::collections::HashMap<_, _> =
-                    parsed.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+                let pairs: std::collections::HashMap<_, _> = parsed
+                    .query_pairs()
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
 
                 if pairs.get("state") != Some(&expected_state) {
                     if let Some(sender) = tx.take() {
                         let _ = sender.send(Err(anyhow!("state mismatch")));
                     }
-                    let _ = request.respond(Response::from_string("state mismatch").with_status_code(400));
+                    let _ = request
+                        .respond(Response::from_string("state mismatch").with_status_code(400));
                     break;
                 }
 

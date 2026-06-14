@@ -8,21 +8,27 @@ use std::fs::File;
 use std::io::{Read, Seek};
 
 pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
-    let cfg = Config::load(args.api_url, None, None, None)?;
-    let project = args.project.unwrap_or(cfg.default_project.clone());
+    let cfg = Config::load(
+        args.api_url,
+        args.issuer_url,
+        args.client_id,
+        None,
+        args.api_key,
+    )?;
+    let _project = args.project.unwrap_or(cfg.default_project.clone());
     let path = &args.path;
 
     // Read artifact metadata, then hash and upload the file using a single handle.
     let artifact = kv_io::read_kv_metadata(path)
         .with_context(|| format!("failed to read artifact metadata from {path}"))?;
 
-    let mut file = File::open(path)
-        .with_context(|| format!("failed to open {path}"))?;
-    let size_bytes = file.metadata()
+    let mut file = File::open(path).with_context(|| format!("failed to open {path}"))?;
+    let size_bytes = file
+        .metadata()
         .with_context(|| format!("failed to read metadata for {path}"))?
         .len();
 
-    let meta = {
+    let sha256 = {
         let mut reader = std::io::BufReader::new(&file);
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 8192];
@@ -35,26 +41,26 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
             }
             hasher.update(&buf[..n]);
         }
-        let sha256 = hex::encode(hasher.finalize());
+        hex::encode(hasher.finalize())
+    };
 
-        UploadMeta {
-            name: args.name,
-            size_bytes,
-            sha256,
-            dtype: artifact.dtype,
-            num_tokens: artifact.num_tokens,
-            num_layers: artifact.num_layers,
-            quantized: artifact.quantized,
-        }
+    let meta = UploadMeta {
+        model_name: args.name,
+        dtype: artifact.dtype,
+        num_tokens: artifact.num_tokens,
+        visibility: Some(args.visibility),
+        size_bytes: Some(size_bytes),
+        checksum: Some(sha256.clone()),
     };
 
     let mut client = ApiClient::new(cfg)?;
     let init = client
-        .init_upload(&project, &meta)
+        .init_upload(&meta)
         .context("failed to initiate upload")?;
-    println!("uploading to {}", init.upload_url);
+    println!("uploading to {}", init.url);
 
-    file.rewind().with_context(|| format!("failed to rewind {path}"))?;
+    file.rewind()
+        .with_context(|| format!("failed to rewind {path}"))?;
 
     let pb = ProgressBar::new(size_bytes);
     pb.set_style(
@@ -68,7 +74,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         .timeout(std::time::Duration::from_secs(300))
         .build()?;
     let resp = match http
-        .put(&init.upload_url)
+        .put(&init.url)
         .body(reqwest::blocking::Body::sized(reader, size_bytes))
         .send()
     {
@@ -86,6 +92,12 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     }
 
     pb.finish_with_message("upload complete");
+    println!("uploaded {}; confirming with portal", args.path);
+
+    let _confirm = client
+        .confirm_upload(&init.artifact_id, Some(size_bytes), Some(&sha256))
+        .context("failed to confirm upload")?;
+
     println!("Uploaded {} as artifact {}", args.path, init.artifact_id);
     Ok(())
 }
