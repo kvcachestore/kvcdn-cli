@@ -20,6 +20,10 @@ No authentication is required for local generation, verification, quantization, 
 
 Run `kvcdn login` to authenticate. Use `kvcdn upload <artifact.kv> --name <name>` to store caches in your private hosted endpoint.
 
+## License
+
+This project is licensed under the [Server Side Public License v1 (SSPL v1)](LICENSE). The SSPL keeps the source open while requiring that anyone who offers this software or a modified version as a third-party service must also release the corresponding service source code. This protects against creating competitive commercial services using this codebase without contributing the service source back.
+
 ## Local Kubernetes stack
 
 A self-contained local stack is available under `deploy/local/` for development and integration testing:
