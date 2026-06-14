@@ -80,15 +80,13 @@ pub fn load_model_on(
 
     let vb = unsafe { VarBuilder::from_mmaped_safetensors(&paths, dtype, &device)? };
 
-    let model: Box<dyn CausalLM> = match architecture {
-        "Qwen3ForCausalLM" => {
-            let cfg = crate::models::qwen3::Config::load(&config_file)?;
-            Box::new(crate::models::qwen3::ModelForCausalLM::new(&cfg, vb,
-            )?)
-        }
-        other => anyhow::bail!(
-            "unsupported model architecture '{}' (supported: Qwen3ForCausalLM)",
-            other
+    let model: Box<dyn CausalLM> = match crate::models::registry::dispatch(architecture) {
+        Some(loader) => loader(&config_file, vb, &device,
+        )?,
+        None => anyhow::bail!(
+            "unsupported model architecture '{}' (supported: {})",
+            architecture,
+            crate::models::registry::supported_architectures().join(", ")
         ),
     };
 

@@ -1,4 +1,6 @@
+pub mod llama;
 pub mod qwen3;
+pub(crate) mod registry;
 
 use candle_core::{Result, Tensor};
 
