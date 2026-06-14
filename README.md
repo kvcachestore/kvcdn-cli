@@ -44,7 +44,26 @@ This creates a `kind` cluster with a local registry, deploys MinIO and the kvcdn
 
 ## Model support
 
-`--model` accepts any Hugging Face model identifier. The loader inspects the model's `config.json` `architectures` field and dispatches to a matching adapter. Currently `Qwen3ForCausalLM` is implemented; other families will fail with a clear unsupported-architecture error. Adding a new family only requires implementing the `CausalLM` trait in `src/models/` and registering it in `src/model.rs`.
+`--model` accepts any Hugging Face model identifier. The loader inspects the model's `config.json` `architectures` field and dispatches to a matching adapter.
+
+Currently supported architectures:
+
+- `LlamaForCausalLM` (and Llama-3.1/3.2 fine-tunes)
+- `MistralForCausalLM` / `MixtralForCausalLM`
+- `YiForCausalLM`
+- `Qwen3ForCausalLM`
+
+Known unsupported families (open an issue on GitHub to request them):
+
+- Gemma / Gemma 2
+- GLM / ChatGLM
+- Kimi / Moonshot / Moonlight
+- Mamba / RWKV / state-space models
+- Nemotron
+- Phi / Phi-3 / Phi-4
+- GPT-NeoX / GPT-2 / Bloom
+
+Adding a new family only requires implementing the `CausalLM` trait in `src/models/` and registering it in `src/models/registry.rs`.
 
 ## Example usage
 

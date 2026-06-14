@@ -83,11 +83,7 @@ pub fn load_model_on(
     let model: Box<dyn CausalLM> = match crate::models::registry::dispatch(architecture) {
         Some(loader) => loader(&config_file, vb, &device,
         )?,
-        None => anyhow::bail!(
-            "unsupported model architecture '{}' (supported: {})",
-            architecture,
-            crate::models::registry::supported_architectures().join(", ")
-        ),
+        None => anyhow::bail!(crate::models::registry::unsupported_message(architecture)),
     };
 
     Ok(ModelBundle {
