@@ -1,28 +1,74 @@
-                    Server Side Public License
-                    VERSION 1, OCTOBER 16, 2018
+kvcdn-cli Source-Available License
 
 Copyright © 2026 kvcdn-cli contributors
 
-This program is free software: you can redistribute it and/or modify it
-under the terms of the Server Side Public License, Version 1 as published
-by MongoDB, Inc. (“SSPL v1”).
+1. Grant of Rights
 
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
-or FITNESS FOR A PARTICULAR PURPOSE. See the Server Side Public License
-for more details.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to use,
+copy, modify, merge, and distribute copies of the Software, subject to the
+conditions below.
 
-You should have received a copy of the Server Side Public License along
-with this program. If not, see <https://www.mongodb.com/licensing/server-side-public-license>.
+2. Permitted Uses
 
---------------------------------------------------------------------------------
+You may use, copy, modify, and distribute the Software only for:
+  - personal, educational, or research purposes;
+  - non-commercial evaluation and experimentation;
+  - contribution of improvements back to the original repository under the same
+    license.
 
-NOTICE REGARDING COMPETITIVE COMMERCIAL SERVICES
+3. Commercial Use and Derivative Works Prohibited
 
-The SSPL v1 requires that if you make the functionality of this Program or a
-modified version available to third parties as a service, you must make the
-Service Source Code available to everyone under this License. This provision is
-intended to prohibit using this source code to operate a competing commercial
-service without releasing the corresponding service source code.
+You may NOT:
+  - sell, rent, lease, sublicense, or otherwise commercialize the Software or
+    any derivative work based on it;
+  - use the Software or any derivative work in any commercial product, service,
+    or internal business operation;
+  - offer the Software or any derivative work as a hosted or managed service,
+    whether for payment or free of charge;
+  - incorporate the Software or any part of it into a product or service that
+    is distributed or made available to third parties in exchange for payment,
+    data, or any other consideration;
+  - create derivative works of the Software for any commercial purpose.
 
-For the full license terms, refer to the link above.
+A "derivative work" includes any modification, translation, abridgment,
+condensation, expansion, or any other form in which the Software is recast,
+transformed, or adapted, as well as any work that includes or is built upon a
+substantial portion of the Software.
+
+4. Distribution of Derivative Works
+
+Any non-commercial derivative work that you distribute must:
+  - include this license in full;
+  - include the original copyright notice;
+  - clearly document every change made to the Software;
+  - be distributed under this same license without additional restrictions.
+
+5. Termination
+
+Any attempt to use, modify, or distribute the Software in violation of this
+license automatically terminates your rights under this license. If you
+violate this license and then cure the violation, your rights may be reinstated
+only if the copyright holders agree in writing.
+
+6. Disclaimer of Warranty and Limitation of Liability
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF,
+OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+7. Governing Law
+
+This license shall be governed by and construed in accordance with the laws of
+the jurisdiction in which the copyright holders reside, without regard to
+conflict-of-law principles.
+
+8. Entire Agreement
+
+This license constitutes the entire agreement concerning the Software. No
+amendment or waiver of any provision is binding unless in writing signed by
+the copyright holders.

@@ -22,7 +22,13 @@ Run `kvcdn login` to authenticate. Use `kvcdn upload <artifact.kv> --name <name>
 
 ## License
 
-This project is licensed under the [Server Side Public License v1 (SSPL v1)](LICENSE). The SSPL keeps the source open while requiring that anyone who offers this software or a modified version as a third-party service must also release the corresponding service source code. This protects against creating competitive commercial services using this codebase without contributing the service source back.
+This project is licensed under the [kvcdn-cli Source-Available License](LICENSE).
+
+The Software is provided for personal, educational, research, and non-commercial
+evaluation purposes only. All commercial use and all commercial derivative works
+based on this source code are strictly prohibited. You may not sell, offer as a
+service, or incorporate this Software or any derivative work into a commercial
+product or business operation. See the full license text for details.
 
 ## Local Kubernetes stack
 
