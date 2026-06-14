@@ -8,6 +8,10 @@ pub struct VerifyArgs {
     pub n: usize,
     #[arg(long)]
     pub kv_path: Option<String>,
+    #[arg(long)]
+    pub context_file: Option<String>,
+    #[arg(long, default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:")]
+    pub question: String,
 }
 
 #[derive(Parser)]
@@ -16,6 +20,10 @@ pub struct DiagArgs {
     pub model: String,
     #[arg(long)]
     pub output: Option<String>,
+    #[arg(long)]
+    pub context_file: Option<String>,
+    #[arg(long, default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:")]
+    pub question: String,
 }
 
 #[derive(Parser)]
@@ -28,6 +36,12 @@ pub struct BenchmarkArgs {
     pub output: Option<String>,
     #[arg(long, default_value_t = 5)]
     pub reps: usize,
+    #[arg(long)]
+    pub context_file: Option<String>,
+    #[arg(long, default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:")]
+    pub question: String,
+    #[arg(long, value_parser = crate::model::parse_device)]
+    pub device: Option<candle_core::Device>,
 }
 
 #[derive(Parser)]
@@ -52,6 +66,14 @@ pub struct QuantArgs {
     pub n: usize,
     #[arg(long)]
     pub verify: bool,
+    #[arg(long)]
+    pub context_file: Option<String>,
+    #[arg(long, default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:")]
+    pub question: String,
+    #[arg(long, default_value = "I8")]
+    pub target_dtype: String,
+    #[arg(long, value_parser = crate::model::parse_device)]
+    pub device: Option<candle_core::Device>,
 }
 
 #[derive(Parser)]

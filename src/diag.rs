@@ -1,6 +1,6 @@
 use std::fs;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use candle_core::{DType, Tensor};
 
 use crate::cli::DiagArgs;
@@ -19,11 +19,16 @@ fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: boo
 pub fn run(args: DiagArgs) -> Result<()> {
     let mut bundle = load_model(&args.model, DEFAULT_REVISION, DType::F16)?;
 
-    let context = ("Retrieval-augmented generation reuses documents across many ".to_string()
-        + "queries. Prefilling the same long document repeatedly wastes "
-        + "compute. ")
-        .repeat(20);
-    let question = "\n\nQ: Summarize the key claim in one sentence.\nA:";
+    let context = if let Some(path) = &args.context_file {
+        fs::read_to_string(path)
+            .with_context(|| format!("reading context file {path:?}"))?
+    } else {
+        ("Retrieval-augmented generation reuses documents across many ".to_string()
+            + "queries. Prefilling the same long document repeatedly wastes "
+            + "compute. ")
+            .repeat(20)
+    };
+    let question = &args.question;
 
     let ctx_tokens = encode(&bundle.tokenizer, &context, true);
     let q_tokens = encode(&bundle.tokenizer, question, false);
@@ -40,7 +45,7 @@ pub fn run(args: DiagArgs) -> Result<()> {
     bundle.model.clear_kv_cache();
     let input = Tensor::new(ctx_tokens.as_slice(), &bundle.device)?.unsqueeze(0)?;
     let _ = bundle.model.forward(&input, 0)?;
-    let cache = bundle.model.get_kv_cache();
+    let cache = bundle.model.get_kv_cache()?;
     let kv_path = resolve_output_path("diag", &args.model, &args.output, "kv")?;
     if let Some(parent) = kv_path.parent() {
         fs::create_dir_all(parent)?;
@@ -49,7 +54,7 @@ pub fn run(args: DiagArgs) -> Result<()> {
     println!("diag KV path: {}", kv_path.display());
 
     let (cache, _) = kv_io::load_kv(&kv_path, &bundle.device)?;
-    bundle.model.set_kv_cache(cache);
+    bundle.model.set_kv_cache(cache)?;
     let input = Tensor::new(q_tokens.as_slice(), &bundle.device)?.unsqueeze(0)?;
     let logits_b = bundle.model.forward(&input, ctx_tokens.len())?;
 

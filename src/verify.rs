@@ -1,6 +1,6 @@
 use std::fs;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use candle_core::DType;
 
 use crate::cli::VerifyArgs;
@@ -21,11 +21,16 @@ fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: boo
 pub fn run(args: VerifyArgs) -> Result<()> {
     let mut bundle = load_model(&args.model, DEFAULT_REVISION, DType::F16)?;
 
-    let context = ("Retrieval-augmented generation reuses documents across many ".to_string()
-        + "queries. Prefilling the same long document repeatedly wastes "
-        + "compute. ")
-        .repeat(20);
-    let question = "\n\nQ: Summarize the key claim in one sentence.\nA:";
+    let context = if let Some(path) = &args.context_file {
+        fs::read_to_string(path)
+            .with_context(|| format!("reading context file {path:?}"))?
+    } else {
+        ("Retrieval-augmented generation reuses documents across many ".to_string()
+            + "queries. Prefilling the same long document repeatedly wastes "
+            + "compute. ")
+            .repeat(20)
+    };
+    let question = &args.question;
 
     let ctx_tokens = encode(&bundle.tokenizer, &context, true);
     let q_tokens = encode(&bundle.tokenizer, question, false);
@@ -40,7 +45,7 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     // Path B: prefill only context, save KV, load KV, continue.
     bundle.model.clear_kv_cache();
     prefill(&mut bundle, &ctx_tokens)?;
-    let cache = bundle.model.get_kv_cache();
+    let cache = bundle.model.get_kv_cache()?;
     let kv_path = resolve_output_path("verify", &args.model, &args.kv_path, "kv")?;
     if let Some(parent) = kv_path.parent() {
         fs::create_dir_all(parent)?;
@@ -56,7 +61,7 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     println!("KV artifact path: {}", kv_path.display());
 
     let (cache, _) = kv_io::load_kv(&kv_path, &bundle.device)?;
-    bundle.model.set_kv_cache(cache);
+    bundle.model.set_kv_cache(cache)?;
     let b = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
     let mut mismatches: Vec<usize> = Vec::new();

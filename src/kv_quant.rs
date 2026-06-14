@@ -6,8 +6,8 @@ use crate::qwen3_model::KVCache;
 /// Per-tensor symmetric int8 quantization.
 ///
 /// Matches kvstore's `quantize_int8`: `scale = max(|t|) / 127` over the whole
-/// tensor, and values are rounded to `[-127, 127]`. Because Candle 0.10 does
-/// not expose `DType::I8`, we store the signed values in `U8` with a +128
+/// tensor, and values are rounded to `[-127, 127]`. Candle 0.10 does not
+/// expose `DType::I8`, so the signed values are stored in `U8` with a +128
 /// offset; the dequantizer recenters before scaling.
 pub fn quantize_tensor(t: &Tensor) -> Result<(Tensor, Tensor)> {
     let shape = t.shape();

@@ -25,7 +25,15 @@ struct SafetensorsIndex {
 }
 
 pub fn load_model(model_name: &str, revision: &str, dtype: DType) -> Result<ModelBundle> {
-    let device = common::pick_device()?;
+    load_model_on(model_name, revision, dtype, common::pick_device()?)
+}
+
+pub fn load_model_on(
+    model_name: &str,
+    revision: &str,
+    dtype: DType,
+    device: Device,
+) -> Result<ModelBundle> {
     let api = Api::new()?;
     let repo = api.repo(Repo::with_revision(
         model_name.to_string(),
@@ -66,4 +74,16 @@ pub fn load_model(model_name: &str, revision: &str, dtype: DType) -> Result<Mode
         model,
         device,
     })
+}
+
+pub fn parse_device(s: &str) -> anyhow::Result<Device> {
+    match s.to_lowercase().as_str() {
+        "cpu" => Ok(Device::Cpu),
+        "cuda" | "gpu" => Ok(Device::new_cuda(0)?),
+        "metal" => Ok(Device::new_metal(0)?),
+        _ => anyhow::bail!(
+            "unsupported device '{}' (expected cpu, cuda, or metal)",
+            s
+        ),
+    }
 }

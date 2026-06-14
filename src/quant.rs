@@ -1,14 +1,14 @@
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use candle_core::DType;
 
 use crate::cli::QuantArgs;
 use crate::continue_mod::generate;
 use crate::kv_io;
 use crate::kv_quant::{max_quant_error, quantize_kv};
-use crate::model::{DEFAULT_REVISION, load_model};
+use crate::model::{DEFAULT_REVISION, load_model, load_model_on};
 use crate::output::resolve_output_path;
 use crate::prefill::prefill;
 
@@ -31,13 +31,27 @@ fn context_of_length(tokenizer: &tokenizers::Tokenizer, len: usize) -> Vec<u32> 
 }
 
 pub fn run(args: QuantArgs) -> Result<()> {
-    let mut bundle = load_model(&args.model, DEFAULT_REVISION, DType::F16)?;
+    let mut bundle = if let Some(device) = args.device {
+        load_model_on(&args.model, DEFAULT_REVISION, DType::F16, device)?
+    } else {
+        load_model(&args.model, DEFAULT_REVISION, DType::F16)?
+    };
 
-    let ctx_tokens = context_of_length(&bundle.tokenizer, args.context_tokens);
-    let question = "\n\nQ: Summarize the key claim in one sentence.\nA:";
+    let ctx_tokens = if let Some(path) = &args.context_file {
+        encode(&bundle.tokenizer,
+            &fs::read_to_string(path)
+                .with_context(|| format!("reading context file {path:?}"))?,
+            true,
+        )
+    } else {
+        context_of_length(&bundle.tokenizer, args.context_tokens)
+    };
+    let question = &args.question;
     let q_tokens = encode(&bundle.tokenizer, question, false);
 
     println!("device={:?}  model={}", bundle.device, args.model);
+
+    let target_dtype = kv_io::parse_dtype(&args.target_dtype)?;
 
     // Prefill context and save original KV artifact.
     bundle.model.clear_kv_cache();
@@ -66,7 +80,7 @@ pub fn run(args: QuantArgs) -> Result<()> {
         }
     };
     let quantized = quantize_kv(&cache)?;
-    let q_art = kv_io::save_quantized_kv(&quantized, &output_path, &args.model, DType::F16)?;
+    let q_art = kv_io::save_quantized_kv(&quantized, &output_path, &args.model, target_dtype)?;
     println!("output KV path: {}", output_path.display());
     println!(
         "saved quantized KV: {} tokens, {} layers, {:.2} MB, dtype={}",
@@ -81,18 +95,18 @@ pub fn run(args: QuantArgs) -> Result<()> {
     );
 
     // Sanity-check dequantization error on the raw tensors.
-    let err = max_quant_error(&cache, DType::F16)?;
+    let err = max_quant_error(&cache, target_dtype)?;
     println!("max dequantization error: {:.6}", err);
 
     if args.verify {
         // Path A: original KV cache.
         let (orig_cache, _) = kv_io::load_kv(&input_path, &bundle.device)?;
-        bundle.model.set_kv_cache(orig_cache);
+        bundle.model.set_kv_cache(orig_cache)?;
         let a = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
         // Path B: quantized -> dequantized KV cache.
         let (q_cache, _) = kv_io::load_kv(&output_path, &bundle.device)?;
-        bundle.model.set_kv_cache(q_cache);
+        bundle.model.set_kv_cache(q_cache)?;
         let b = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
         let a_text = bundle

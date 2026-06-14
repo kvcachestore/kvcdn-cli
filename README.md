@@ -32,6 +32,32 @@ cd backend && npm test && cd ..
 
 This creates a `kind` cluster with a local registry, deploys MinIO and the kvcdn API, and runs an automated `login` + `upload` end-to-end test. See `deploy/local/README.md` for manual steps and troubleshooting.
 
+## Example usage
+
+Verify that a saved KV cache produces token-exact output:
+
+```bash
+kvcdn verify --kv-path context.kv \
+             --context-file context.txt \
+             --question "What is the main point?"
+```
+
+Benchmark full-prefill cost against one resident-KV continuation step and write a CSV:
+
+```bash
+kvcdn benchmark --lengths 128,256,512 --reps 10 --output bench.csv
+kvcdn plot --csv-path bench.csv --model Qwen/Qwen3-0.6B
+```
+
+`plot` produces an 840x600 PNG named `kvcdn_plot_<model>_<timestamp>.png` with log-log axes showing the break-even reuse count.
+
+Quantize a KV artifact with a target dequantization dtype and verify continuation accuracy:
+
+```bash
+kvcdn quant --context-file context.txt --question "What is the main point?" \
+            --target-dtype F32 --verify
+```
+
 ## Build
 
 ```bash

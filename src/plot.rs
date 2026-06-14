@@ -5,8 +5,6 @@ use std::fs;
 
 use crate::output::resolve_output_path;
 
-const FONT_DATA: &[u8] = include_bytes!("../assets/LiberationSans-Regular.ttf");
-
 #[derive(Debug)]
 pub struct BenchRow {
     pub tokens: usize,
@@ -42,6 +40,64 @@ fn parse_csv(path: &std::path::Path) -> Result<Vec<BenchRow>> {
     Ok(rows)
 }
 
+fn load_system_sans_font() -> Result<&'static [u8]> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+
+    let ids: Vec<fontdb::ID> = db.faces().map(|f| f.id).collect();
+    let mut candidates: Vec<(fontdb::ID, String)> = Vec::new();
+    for id in ids {
+        if let Some(face) = db.face(id) {
+            let families: Vec<_> = face
+                .families
+                .iter()
+                .map(|(name, _)| name.to_lowercase())
+                .collect();
+            let is_sans = families
+                .iter()
+                .any(|n| n.contains("sans") || n.contains("arial") || n.contains("helvetica"));
+            if is_sans {
+                candidates.push((id, families.join(", ")));
+            }
+        }
+    }
+
+    // Prefer well-known sans fonts, then fall back to any sans candidate.
+    candidates.sort_by(|a, b| {
+        let score = |s: &str| {
+            let s = s.to_lowercase();
+            if s.contains("liberation sans") {
+                0
+            } else if s.contains("noto sans") {
+                1
+            } else if s.contains("dejavu sans") {
+                2
+            } else if s.contains("arial") {
+                3
+            } else {
+                4
+            }
+        };
+        score(&a.1).cmp(&score(&b.1))
+    });
+
+    let id = candidates
+        .first()
+        .map(|(id, _)| *id)
+        .context("no system sans-serif font found")?;
+
+    let (source, _face_index) = db
+        .face_source(id)
+        .context("missing source for selected font")?;
+    let bytes: Vec<u8> = match source {
+        fontdb::Source::Binary(data) => data.as_ref().as_ref().to_vec(),
+        fontdb::Source::File(path) => fs::read(&path).with_context(|| format!("reading {path:?}"))?,
+        fontdb::Source::SharedFile(_path, data) => data.as_ref().as_ref().to_vec(),
+    };
+
+    Ok(Box::leak(bytes.into_boxed_slice()))
+}
+
 fn break_even(c_prefill: f64, c_load: f64) -> f64 {
     if c_prefill <= c_load {
         f64::INFINITY
@@ -56,17 +112,46 @@ fn break_even(c_prefill: f64, c_load: f64) -> f64 {
 ///   from-scratch: flat per-call cost = C_prefill
 ///   KV-reuse:     per-call cost = C_prefill / N + C_load
 pub fn run(csv_path: Option<&str>, model_name: &str) -> Result<()> {
-    plotters::style::register_font("sans-serif", FontStyle::Normal, FONT_DATA)
-        .map_err(|_| anyhow::anyhow!("failed to register embedded Liberation Sans font"))?;
+    register_font_once()?;
 
     let csv_path = resolve_output_path("plot", model_name, &csv_path.map(String::from), "csv")?;
-    let rows = parse_csv(&csv_path)?;
+    let png_path = resolve_output_path("plot", model_name, &None, "png")?;
+    run_with_paths(&csv_path, &png_path, model_name)
+}
+
+fn register_font_once() -> Result<()> {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    static mut FONT_DATA: Option<&'static [u8]> = None;
+    let mut result: Result<()> = Ok(());
+    ONCE.call_once(|| {
+        let font_data = match load_system_sans_font() {
+            Ok(data) => data,
+            Err(e) => {
+                result = Err(e);
+                return;
+            }
+        };
+        // SAFETY: set only inside call_once and read only afterwards.
+        unsafe { FONT_DATA = Some(font_data) };
+        if plotters::style::register_font("sans-serif", FontStyle::Normal, font_data).is_err() {
+            result = Err(anyhow::anyhow!("failed to register system sans-serif font"));
+        }
+    });
+    result
+}
+
+pub fn run_with_paths(
+    csv_path: &std::path::Path,
+    png_path: &std::path::Path,
+    _model_name: &str,
+) -> Result<()> {
+    let rows = parse_csv(csv_path)?;
     if rows.is_empty() {
         println!("No benchmark rows found in {}", csv_path.display());
         return Ok(());
     }
 
-    let png_path = resolve_output_path("plot", model_name, &None, "png")?;
     if let Some(parent) = png_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -121,9 +206,9 @@ pub fn run(csv_path: Option<&str>, model_name: &str) -> Result<()> {
             .map(|&n| (n, row.prefill_s / n as f64 + row.kv_attn_s))
             .collect();
         chart
-            .draw_series(LineSeries::new(points, color.clone()))?
+            .draw_series(LineSeries::new(points, *color))?
             .label(format!("KV-reuse ({} tok)", row.tokens))
-            .legend(|(x, y)| PathElement::new(vec![(x, y), (x + 20, y)], color.clone()));
+            .legend(|(x, y)| PathElement::new(vec![(x, y), (x + 20, y)], *color));
 
         let ne = break_even(row.prefill_s, row.kv_attn_s);
         let saving = 1000.0 * row.prefill_s - (row.prefill_s + 1000.0 * row.kv_attn_s);
@@ -137,18 +222,47 @@ pub fn run(csv_path: Option<&str>, model_name: &str) -> Result<()> {
     chart
         .draw_series(std::iter::once(PathElement::new(
             vec![(1, cp_long), (MAX_N, cp_long)],
-            &BLACK.mix(0.5),
+            BLACK.mix(0.5),
         )))?
         .label(format!("from-scratch ({} tok)", rows.last().unwrap().tokens))
-        .legend(|(x, y)| PathElement::new(vec![(x, y), (x + 20, y)], &BLACK.mix(0.5)));
+        .legend(|(x, y)| PathElement::new(vec![(x, y), (x + 20, y)], BLACK.mix(0.5)));
 
     chart
         .configure_series_labels()
-        .background_style(&WHITE.mix(0.8))
-        .border_style(&BLACK)
+        .background_style(WHITE.mix(0.8))
+        .border_style(BLACK)
         .draw()?;
 
     root.present()?;
     println!("\nplot PNG: {}", png_path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn plot_produces_png_from_synthetic_csv() -> Result<()> {
+        register_font_once()?;
+
+        let dir = tempfile::tempdir()?;
+        let csv_path = dir.path().join("bench.csv");
+        let png_path = dir.path().join("out.png");
+
+        let mut file = fs::File::create(&csv_path)?;
+        writeln!(
+            file,
+            "tokens,prefill_s,kv_attn_s,kv_mb,prefill_gflops,speedup_compute"
+        )?;
+        writeln!(file, "128,0.0100,0.0005,1.0,5.0,20.00")?;
+        writeln!(file, "256,0.0200,0.0010,2.0,5.0,20.00")?;
+
+        run_with_paths(&csv_path, &png_path, "test-model")?;
+
+        let meta = fs::metadata(&png_path)?;
+        assert!(meta.len() > 0, "plot PNG was empty");
+        Ok(())
+    }
 }

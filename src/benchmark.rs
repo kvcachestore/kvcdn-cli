@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use candle_core::{DType, Tensor};
 
 use crate::cli::BenchmarkArgs;
-use crate::model::{DEFAULT_REVISION, load_model};
+use crate::model::{DEFAULT_REVISION, load_model, load_model_on};
 use crate::output::{atomic_write, resolve_output_path};
 use crate::qwen3_model::Config;
 
@@ -113,14 +113,14 @@ fn time_kv_continuation(
     for _ in 0..reps {
         bundle.model.clear_kv_cache();
         let _ = bundle.model.forward(&ctx_input, 0)?;
-        let cache = bundle.model.get_kv_cache();
+        let cache = bundle.model.get_kv_cache()?;
 
         // Warmup on a copy of the resident cache.
-        bundle.model.set_kv_cache(cache.clone());
+        bundle.model.set_kv_cache(cache.clone())?;
         one_resident_step(bundle, ctx_tokens.len())?;
         device_synchronize(&bundle.device)?;
 
-        bundle.model.set_kv_cache(cache);
+        bundle.model.set_kv_cache(cache)?;
         device_synchronize(&bundle.device)?;
         let start = Instant::now();
         one_resident_step(bundle, ctx_tokens.len())?;
@@ -131,7 +131,20 @@ fn time_kv_continuation(
 }
 
 pub fn run(args: BenchmarkArgs) -> Result<()> {
-    let mut bundle = load_model(&args.model, DEFAULT_REVISION, DType::F16)?;
+    let mut bundle = if let Some(device) = args.device {
+        load_model_on(&args.model, DEFAULT_REVISION, DType::F16, device)?
+    } else {
+        load_model(&args.model, DEFAULT_REVISION, DType::F16)?
+    };
+
+    let context_text = if let Some(path) = &args.context_file {
+        Some(
+            fs::read_to_string(path)
+                .with_context(|| format!("reading context file {path:?}"))?,
+        )
+    } else {
+        None
+    };
 
     let lengths = args.lengths.unwrap_or_else(|| {
         vec![255, 485, 945, 1888, 3774]
@@ -162,7 +175,15 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
 
     let mut rows = Vec::with_capacity(lengths.len());
     for &len in &lengths {
-        let ctx_tokens = context_of_length(&bundle.tokenizer, len);
+        let ctx_tokens = if let Some(text) = &context_text {
+            encode(&bundle.tokenizer, text, true)
+                .into_iter()
+                .cycle()
+                .take(len)
+                .collect::<Vec<_>>()
+        } else {
+            context_of_length(&bundle.tokenizer, len)
+        };
         let prefill_s = time_full_prefill(&mut bundle, &ctx_tokens, args.reps.max(1))?;
         let kv_attn_s = time_kv_continuation(&mut bundle, &ctx_tokens, args.reps.max(1))?;
         let flops = approx_prefill_flops(len, &cfg);

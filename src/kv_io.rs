@@ -293,7 +293,7 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
     })
 }
 
-fn parse_dtype(s: &str) -> Result<DType> {
+pub fn parse_dtype(s: &str) -> Result<DType> {
     match s {
         "F16" => Ok(DType::F16),
         "F32" => Ok(DType::F32),

@@ -371,22 +371,32 @@ impl Model {
         self.norm.forward(&h)
     }
 
-    pub fn get_kv_cache(&self) -> KVCache {
+    pub fn get_kv_cache(&self) -> Result<KVCache> {
         self.layers
             .iter()
             .map(|l| {
-                l.self_attn
-                    .get_kv_cache()
-                    .unwrap_or_else(|| panic!("get_kv_cache called before any forward pass"))
+                l.self_attn.get_kv_cache().ok_or_else(|| {
+                    candle_core::Error::Msg(
+                        "get_kv_cache called before any forward pass".into(),
+                    )
+                })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()
     }
 
-    pub fn set_kv_cache(&mut self, cache: KVCache) {
-        assert_eq!(cache.len(), self.layers.len());
+    pub fn set_kv_cache(&mut self, cache: KVCache) -> Result<()> {
+        if cache.len() != self.layers.len() {
+            candle_core::bail!(
+                "KV cache layer count mismatch: expected {}, got {}",
+                self.layers.len(),
+                cache.len()
+            );
+        }
+
         for (layer, (k, v)) in self.layers.iter_mut().zip(cache) {
             layer.self_attn.set_kv_cache(k, v);
         }
+        Ok(())
     }
 
     #[allow(dead_code)]
@@ -424,12 +434,12 @@ impl ModelForCausalLM {
         self.base.clear_kv_cache();
     }
 
-    pub fn get_kv_cache(&self) -> KVCache {
+    pub fn get_kv_cache(&self) -> Result<KVCache> {
         self.base.get_kv_cache()
     }
 
-    pub fn set_kv_cache(&mut self, cache: KVCache) {
-        self.base.set_kv_cache(cache);
+    pub fn set_kv_cache(&mut self, cache: KVCache) -> Result<()> {
+        self.base.set_kv_cache(cache)
     }
 
     #[allow(dead_code)]
