@@ -299,6 +299,7 @@ pub struct Model {
     norm: RmsNorm,
     device: Device,
     dtype: DType,
+    config: Config,
 }
 
 impl Model {
@@ -317,7 +318,12 @@ impl Model {
             norm: candle_nn::rms_norm(cfg.hidden_size, cfg.rms_norm_eps, vb.pp("model.norm"))?,
             device: vb.device().clone(),
             dtype: vb.dtype(),
+            config: cfg.clone(),
         })
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
     }
 
     fn clear_kv_cache(&mut self) {
@@ -429,5 +435,9 @@ impl ModelForCausalLM {
     #[allow(dead_code)]
     pub fn num_layers(&self) -> usize {
         self.base.num_layers()
+    }
+
+    pub fn config(&self) -> &Config {
+        self.base.config()
     }
 }

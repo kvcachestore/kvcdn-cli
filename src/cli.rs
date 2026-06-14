@@ -26,6 +26,8 @@ pub struct BenchmarkArgs {
     pub lengths: Option<Vec<usize>>,
     #[arg(long)]
     pub output: Option<String>,
+    #[arg(long, default_value_t = 5)]
+    pub reps: usize,
 }
 
 #[derive(Parser)]

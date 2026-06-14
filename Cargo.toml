@@ -25,6 +25,7 @@ sha2 = "0.10"
 tiny_http = "0.12"
 tokenizers = "0.23.1"
 toml = "0.8"
+plotters = { version = "0.3.7", default-features = false, features = ["bitmap_backend", "bitmap_encoder", "line_series", "ab_glyph"] }
 url = "2.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]

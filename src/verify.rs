@@ -59,6 +59,15 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     bundle.model.set_kv_cache(cache);
     let b = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
+    let mut mismatches: Vec<usize> = Vec::new();
+    for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+        if x != y {
+            mismatches.push(i);
+        }
+    }
+    let matched = mismatches.is_empty();
+    let match_count = args.n - mismatches.len();
+
     let a_text = bundle
         .tokenizer
         .decode(&a, false)
@@ -70,17 +79,19 @@ pub fn run(args: VerifyArgs) -> Result<()> {
 
     println!("\nPath A (scratch): {a_text:?}");
     println!("Path B (kv):      {b_text:?}");
-
-    let matched = a == b;
     println!(
         "\ntoken match: {}/{}  ({})",
-        if matched { args.n } else { 0 },
+        match_count,
         args.n,
         if matched { "PASS" } else { "MISMATCH" }
     );
 
     if !matched {
-        anyhow::bail!("KV reuse did not match scratch prefill");
+        let idx_list: Vec<String> = mismatches.iter().map(|i| i.to_string()).collect();
+        anyhow::bail!(
+            "KV reuse did not match scratch prefill (mismatches at indices: {})",
+            idx_list.join(", ")
+        );
     }
     Ok(())
 }

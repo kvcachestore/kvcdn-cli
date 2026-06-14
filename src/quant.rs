@@ -107,16 +107,27 @@ pub fn run(args: QuantArgs) -> Result<()> {
         println!("\nOriginal KV: {a_text:?}");
         println!("Quantized KV: {b_text:?}");
 
-        let matched = a == b;
+        let mut mismatches: Vec<usize> = Vec::new();
+        for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+            if x != y {
+                mismatches.push(i);
+            }
+        }
+        let matched = mismatches.is_empty();
         println!(
-            "\ntoken match: {}/{}  ({})",
-            if matched { args.n } else { 0 },
-            args.n,
-            if matched { "PASS" } else { "MISMATCH" }
+            "\nint8 vs fp16 token match: {}/{}",
+            args.n - mismatches.len(),
+            args.n
         );
+        println!("fp16: {a_text:?}");
+        println!("int8: {b_text:?}");
 
         if !matched {
-            anyhow::bail!("quantized KV continuation did not match original KV");
+            let idx_list: Vec<String> = mismatches.iter().map(|i| i.to_string()).collect();
+            anyhow::bail!(
+                "quantized KV continuation did not match original KV (mismatches at indices: {})",
+                idx_list.join(", ")
+            );
         }
     }
 

@@ -3,23 +3,21 @@ use candle_core::{DType, Tensor};
 
 use crate::qwen3_model::KVCache;
 
-/// Per-(batch, head, token) affine quantization across the head dimension.
+/// Per-tensor symmetric int8 quantization.
 ///
-/// Returns `(scale, quantized)` where `quantized` has dtype `U8` and `scale`
-/// has dtype `F32` and can be broadcast back over the head dimension.
-/// Values are mapped to `[0, 255]` with a zero-point of `128`.
+/// Matches kvstore's `quantize_int8`: `scale = max(|t|) / 127` over the whole
+/// tensor, and values are rounded to `[-127, 127]`. Because Candle 0.10 does
+/// not expose `DType::I8`, we store the signed values in `U8` with a +128
+/// offset; the dequantizer recenters before scaling.
 pub fn quantize_tensor(t: &Tensor) -> Result<(Tensor, Tensor)> {
     let shape = t.shape();
     if shape.rank() != 4 {
         anyhow::bail!("expected rank-4 KV tensor, got shape {shape:?}");
     }
 
-    // Compute max absolute value per (batch, head, token).
     let f32_t = t.to_dtype(DType::F32)?;
     let abs = f32_t.abs()?;
-    let max = abs.max_keepdim(3)?; // keepdim so shape stays (B, H, T, 1)
-
-    // Guard against all-zero groups.
+    let max = abs.max_all()?;
     let scale = max.clamp(1e-12f64, f64::MAX)?;
 
     let normalized = (f32_t.broadcast_div(&scale)? * 127.0f64)?;
@@ -31,7 +29,7 @@ pub fn quantize_tensor(t: &Tensor) -> Result<(Tensor, Tensor)> {
     Ok((scale, q))
 }
 
-/// Dequantize a U8 tensor back to the target dtype using the per-group scale.
+/// Dequantize a U8-stored symmetric int8 tensor back to the target dtype.
 pub fn dequantize_tensor(scale: &Tensor, q: &Tensor, target_dtype: DType) -> Result<Tensor> {
     let centered = (q.to_dtype(DType::F32)? - 128.0f64)?;
     let x = (centered.broadcast_mul(scale)? / 127.0f64)?;

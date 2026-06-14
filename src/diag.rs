@@ -65,10 +65,43 @@ pub fn run(args: DiagArgs) -> Result<()> {
         .to_dtype(DType::F32)?
         .to_scalar::<f32>()?;
 
-    println!("A argmax token: {a_argmax}");
-    println!("B argmax token: {b_argmax}");
-    println!("argmax match: {}", a_argmax == b_argmax);
+    println!("ctx_len={}  q_len={}", ctx_tokens.len(), q_tokens.len());
+    println!("A argmax token: {a_argmax} -> {:?}", decode_one(&bundle.tokenizer, a_argmax));
+    println!("B argmax token: {b_argmax} -> {:?}", decode_one(&bundle.tokenizer, b_argmax));
     println!("max abs logit diff: {diff:.4}");
+    println!("{}", if a_argmax == b_argmax { "MATCH" } else { "MISMATCH" });
+
+    let top_a = top_k_tokens(&logits_a, &bundle.tokenizer, 5)?;
+    let top_b = top_k_tokens(&logits_b, &bundle.tokenizer, 5)?;
+    print_top_k("A", &top_a, &bundle.tokenizer);
+    print_top_k("B", &top_b, &bundle.tokenizer);
 
     Ok(())
+}
+
+fn decode_one(tokenizer: &tokenizers::Tokenizer, id: u32) -> String {
+    tokenizer
+        .decode(&[id], false)
+        .unwrap_or_else(|_| format!("<decode_error:{id}>"))
+}
+
+fn top_k_tokens(logits: &Tensor, _tokenizer: &tokenizers::Tokenizer, k: usize) -> Result<Vec<(u32, f32)>> {
+    let flat = logits.flatten(0, logits.dims().len() - 1)?;
+    let flat = flat.to_dtype(DType::F32)?;
+    let data = flat.to_vec1::<f32>()?;
+    let mut indexed: Vec<(usize, f32)> = data.into_iter().enumerate().collect();
+    indexed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(indexed
+        .into_iter()
+        .take(k)
+        .map(|(idx, score)| (idx as u32, score))
+        .collect())
+}
+
+fn print_top_k(name: &str, tokens: &[(u32, f32)], tokenizer: &tokenizers::Tokenizer) {
+    let decoded: Vec<String> = tokens
+        .iter()
+        .map(|(id, _)| decode_one(tokenizer, *id))
+        .collect();
+    println!("  top5 {name}: {decoded:?}");
 }

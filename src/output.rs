@@ -50,6 +50,12 @@ pub fn unique_csv_path(command: &str, model_name: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+pub fn unique_png_path(command: &str, model_name: &str) -> Result<PathBuf> {
+    let dir = default_output_dir(command)?;
+    let name = format!("{}-{}.png", timestamp(), sanitize_model(model_name));
+    Ok(dir.join(name))
+}
+
 /// Atomically write a file by creating a temp file next to the destination,
 /// invoking `writer` to fill it, then renaming it over the destination.
 ///
@@ -99,6 +105,7 @@ pub fn resolve_output_path(
     }
     match extension {
         "csv" => unique_csv_path(command, model_name),
+        "png" => unique_png_path(command, model_name),
         _ => unique_kv_path(command, model_name),
     }
 }
