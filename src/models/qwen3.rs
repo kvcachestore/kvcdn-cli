@@ -7,8 +7,10 @@ use candle_core::{DType, Device, Module, Result, Tensor};
 use candle_nn::{Activation, Linear, RmsNorm, VarBuilder, linear_b, linear_no_bias};
 use std::sync::Arc;
 
+use crate::models::{CausalLM, KVCache, ModelConfig};
+
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-pub struct Config {
+pub(crate) struct Config {
     pub vocab_size: usize,
     pub hidden_size: usize,
     pub intermediate_size: usize,
@@ -25,6 +27,13 @@ pub struct Config {
     pub rms_norm_eps: f64,
     pub use_sliding_window: bool,
     pub hidden_act: Activation,
+}
+
+impl Config {
+    pub(crate) fn load<P: AsRef<std::path::Path>>(path: P) -> Result<Self> {
+        let bytes = std::fs::read(path)?;
+        serde_json::from_slice(&bytes).map_err(|e| candle_core::Error::Msg(e.to_string()))
+    }
 }
 
 /// GQA: repeat key/value heads to match query heads.
@@ -101,8 +110,6 @@ impl Module for Qwen3MLP {
         (lhs * rhs)?.apply(&self.down_proj)
     }
 }
-
-pub type KVCache = Vec<(Tensor, Tensor)>;
 
 #[derive(Debug, Clone)]
 struct Qwen3Attention {
@@ -446,8 +453,38 @@ impl ModelForCausalLM {
     pub fn num_layers(&self) -> usize {
         self.base.num_layers()
     }
+}
 
-    pub fn config(&self) -> &Config {
-        self.base.config()
+fn to_model_config(cfg: &Config) -> ModelConfig {
+    ModelConfig {
+        vocab_size: cfg.vocab_size,
+        hidden_size: cfg.hidden_size,
+        intermediate_size: cfg.intermediate_size,
+        num_hidden_layers: cfg.num_hidden_layers,
+        num_attention_heads: cfg.num_attention_heads,
+        head_dim: cfg.head_dim,
+        num_key_value_heads: cfg.num_key_value_heads,
+    }
+}
+
+impl CausalLM for ModelForCausalLM {
+    fn forward(&mut self, input: &Tensor, offset: usize) -> Result<Tensor> {
+        self.forward(input, offset)
+    }
+
+    fn clear_kv_cache(&mut self) {
+        self.clear_kv_cache()
+    }
+
+    fn get_kv_cache(&self) -> Result<KVCache> {
+        self.get_kv_cache()
+    }
+
+    fn set_kv_cache(&mut self, cache: KVCache) -> Result<()> {
+        self.set_kv_cache(cache)
+    }
+
+    fn config(&self) -> ModelConfig {
+        to_model_config(self.base.config())
     }
 }

@@ -7,7 +7,7 @@ use candle_core::{DType, Tensor};
 use crate::cli::BenchmarkArgs;
 use crate::model::{DEFAULT_REVISION, load_model, load_model_on};
 use crate::output::{atomic_write, resolve_output_path};
-use crate::qwen3_model::Config;
+use crate::models::ModelConfig;
 
 fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: bool) -> Vec<u32> {
     tokenizer
@@ -49,7 +49,7 @@ fn device_synchronize(device: &candle_core::Device) -> Result<()> {
     }
 }
 
-fn approx_prefill_flops(tokens: usize, cfg: &Config) -> f64 {
+fn approx_prefill_flops(tokens: usize, cfg: &ModelConfig) -> f64 {
     // Count trainable parameters the same way kvstore does.
     let hidden = cfg.hidden_size as f64;
     let intermediate = cfg.intermediate_size as f64;

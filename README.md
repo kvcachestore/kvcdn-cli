@@ -42,6 +42,10 @@ cd backend && npm test && cd ..
 
 This creates a `kind` cluster with a local registry, deploys MinIO and the kvcdn API, and runs an automated `login` + `upload` end-to-end test. See `deploy/local/README.md` for manual steps and troubleshooting.
 
+## Model support
+
+`--model` accepts any Hugging Face model identifier. The loader inspects the model's `config.json` `architectures` field and dispatches to a matching adapter. Currently `Qwen3ForCausalLM` is implemented; other families will fail with a clear unsupported-architecture error. Adding a new family only requires implementing the `CausalLM` trait in `src/models/` and registering it in `src/model.rs`.
+
 ## Example usage
 
 Verify that a saved KV cache produces token-exact output:

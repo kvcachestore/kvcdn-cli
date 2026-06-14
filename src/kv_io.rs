@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use candle_core::{DType, Device, Tensor};
 use serde::{Deserialize, Serialize};
 
-use crate::qwen3_model::KVCache;
+use crate::models::KVCache;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KVArtifact {

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use candle_core::{DType, Tensor};
 
-use crate::qwen3_model::KVCache;
+use crate::models::KVCache;
 
 /// Per-tensor symmetric int8 quantization.
 ///

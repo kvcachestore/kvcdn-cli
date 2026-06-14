@@ -9,19 +9,24 @@ use hf_hub::api::sync::Api;
 use tokenizers::Tokenizer;
 
 use crate::common;
-use crate::qwen3_model::{Config, ModelForCausalLM};
+use crate::models::CausalLM;
 
 pub const DEFAULT_REVISION: &str = "c1899de289a04d12100db370d81485cdf75e47ca";
 
 pub struct ModelBundle {
     pub tokenizer: Tokenizer,
-    pub model: ModelForCausalLM,
+    pub model: Box<dyn CausalLM>,
     pub device: Device,
 }
 
 #[derive(serde::Deserialize)]
 struct SafetensorsIndex {
     weight_map: HashMap<String, String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawConfig {
+    architectures: Vec<String>,
 }
 
 pub fn load_model(model_name: &str, revision: &str, dtype: DType) -> Result<ModelBundle> {
@@ -45,7 +50,14 @@ pub fn load_model_on(
     let tokenizer = Tokenizer::from_file(tokenizer_file).map_err(|e| anyhow::anyhow!(e))?;
 
     let config_file = repo.get("config.json")?;
-    let config: Config = serde_json::from_slice(&std::fs::read(config_file)?)?;
+    let raw: RawConfig = serde_json::from_slice(&std::fs::read(&config_file)?
+    )?;
+
+    let architecture = raw
+        .architectures
+        .first()
+        .map(|s| s.as_str())
+        .unwrap_or("unknown");
 
     // Discover safetensors files: prefer index, fall back to single file.
     let paths: Vec<PathBuf> = if let Ok(index_file) = repo.get("model.safetensors.index.json") {
@@ -67,7 +79,18 @@ pub fn load_model_on(
     };
 
     let vb = unsafe { VarBuilder::from_mmaped_safetensors(&paths, dtype, &device)? };
-    let model = ModelForCausalLM::new(&config, vb)?;
+
+    let model: Box<dyn CausalLM> = match architecture {
+        "Qwen3ForCausalLM" => {
+            let cfg = crate::models::qwen3::Config::load(&config_file)?;
+            Box::new(crate::models::qwen3::ModelForCausalLM::new(&cfg, vb,
+            )?)
+        }
+        other => anyhow::bail!(
+            "unsupported model architecture '{}' (supported: Qwen3ForCausalLM)",
+            other
+        ),
+    };
 
     Ok(ModelBundle {
         tokenizer,
