@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeAll, afterAll } from "@jest/globals";
+import { describe, expect, it, beforeAll, afterAll, beforeEach } from "@jest/globals";
 import type { FastifyInstance } from "fastify";
 
 process.env.KVCDN_S3_ENDPOINT = "https://s3.test.example";
@@ -39,6 +39,7 @@ describe("POST /v1/projects/:project/artifacts", () => {
 
   afterAll(async () => {
     await app?.close();
+    delete process.env.KVCDN_ISSUER_URL;
   });
 
   async function getAccessToken(): Promise<string> {
@@ -114,6 +115,105 @@ describe("POST /v1/projects/:project/artifacts", () => {
     });
 
     expect(response.status).toBe(401);
+  });
+
+  it("returns 401 when Authorization header is missing for DELETE", async () => {
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts/${meta.sha256}`, {
+      method: "DELETE",
+    });
+    expect(response.status).toBe(401);
+  });
+
+  it("returns 401 for an invalid JWT on DELETE", async () => {
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts/${meta.sha256}`, {
+      method: "DELETE",
+      headers: { authorization: "Bearer not-a-real-token" },
+    });
+    expect(response.status).toBe(401);
+  });
+});
+
+describe("API key auth", () => {
+  let app: FastifyInstance | undefined;
+  let baseUrl: string | undefined;
+
+  const apiKey = "kv_test_api_key_12345";
+  const meta = {
+    name: "artifact.kv",
+    size_bytes: 1234,
+    sha256: "deadbeef".repeat(8),
+    dtype: "F16",
+    num_tokens: 128,
+    num_layers: 32,
+    quantized: false,
+  };
+
+  beforeAll(async () => {
+    process.env.KVCDN_API_KEY = apiKey;
+    ({ app, url: baseUrl } = await startTestServer());
+    process.env.KVCDN_ISSUER_URL = `${baseUrl}/oidc`;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    delete process.env.KVCDN_API_KEY;
+    delete process.env.KVCDN_ISSUER_URL;
+  });
+
+  it("returns 200 for a valid API key on /v1/api-keys/verify", async () => {
+    const response = await fetch(`${baseUrl}/v1/api-keys/verify`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ customer_id: "kvcdn" });
+  });
+
+  it("returns 401 for an invalid API key", async () => {
+    const response = await fetch(`${baseUrl}/v1/api-keys/verify`, {
+      method: "POST",
+      headers: { authorization: "Bearer kv_wrong_key" },
+    });
+    expect(response.status).toBe(401);
+  });
+
+  it("accepts API key for artifact upload", async () => {
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify(meta),
+    });
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as { artifact_id: string; upload_url: string };
+    expect(body.artifact_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
+
+  it("returns 401 for an invalid API key on artifact delete", async () => {
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts/${meta.sha256}`, {
+      method: "DELETE",
+      headers: { authorization: "Bearer kv_wrong_key" },
+    });
+    expect(response.status).toBe(401);
+  });
+});
+
+describe("mock OIDC routes", () => {
+  it("are not registered when KVCDN_ISSUER_URL is configured", async () => {
+    process.env.KVCDN_ISSUER_URL = "https://auth.external.example";
+    const { buildAndInit } = await import("../index.js");
+    const app = await buildAndInit();
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address();
+    if (!address || typeof address !== "object" || !("port" in address)) {
+      throw new Error("Failed to get server address");
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const response = await fetch(`${baseUrl}/oidc/.well-known/openid-configuration`);
+    expect(response.status).toBe(404);
+
+    await app.close();
+    delete process.env.KVCDN_ISSUER_URL;
   });
 });
 

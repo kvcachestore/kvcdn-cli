@@ -2,44 +2,25 @@ use crate::config::Config;
 use crate::crypto::Key;
 use crate::token_store::{TokenStore, Tokens};
 use anyhow::{Context, Result, anyhow};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub struct UploadMeta {
-    pub model_name: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub sha256: String,
     pub dtype: String,
     pub num_tokens: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub size_bytes: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub checksum: Option<String>,
+    pub num_layers: usize,
+    pub quantized: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 pub struct UploadInitResponse {
     pub artifact_id: String,
-    pub url: String,
-    pub method: String,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
-pub struct ConfirmUploadResponse {
-    pub id: String,
-    pub model_name: String,
-    pub dtype: String,
-    pub num_tokens: u64,
-    pub visibility: String,
-    pub size_bytes: u64,
-    pub checksum: String,
-    pub created_at: DateTime<Utc>,
+    pub upload_url: String,
 }
 
 #[derive(Debug, Clone)]
@@ -130,9 +111,9 @@ impl ApiClient {
         }
     }
 
-    pub fn init_upload(&mut self, meta: &UploadMeta) -> Result<UploadInitResponse> {
+    pub fn init_upload(&mut self, project: &str, meta: &UploadMeta) -> Result<UploadInitResponse> {
         let token = self.bearer_token()?;
-        let url = upload_init_url(&self.cfg.api_url)?;
+        let url = upload_init_url(&self.cfg.api_url, project)?;
         let resp = self
             .client
             .post_json(&url, &token, meta)
@@ -141,47 +122,15 @@ impl ApiClient {
         resp.json().context("parsing upload init response")
     }
 
-    pub fn confirm_upload(
-        &mut self,
-        artifact_id: &str,
-        size_bytes: Option<u64>,
-        checksum: Option<&str>,
-    ) -> Result<ConfirmUploadResponse> {
+    pub fn delete_artifact(&mut self, artifact_id: &str, project: &str) -> Result<()> {
         let token = self.bearer_token()?;
-        let url = confirm_upload_url(&self.cfg.api_url, artifact_id)?;
-
-        #[derive(Serialize)]
-        struct Body<'a> {
-            #[serde(skip_serializing_if = "Option::is_none")]
-            size_bytes: Option<u64>,
-            #[serde(
-                skip_serializing_if = "Option::is_none",
-                serialize_with = "serialize_checksum"
-            )]
-            checksum: Option<&'a str>,
-        }
-
-        fn serialize_checksum<S>(checksum: &Option<&str>, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            match checksum {
-                Some(s) => serializer.serialize_str(s),
-                None => serializer.serialize_none(),
-            }
-        }
-
-        let body = Body {
-            size_bytes,
-            checksum,
-        };
-
+        let url = delete_artifact_url(&self.cfg.api_url, project, artifact_id)?;
         let resp = self
             .client
-            .post_json(&url, &token, &body)
-            .with_context(|| format!("POST {url}"))?;
-        let resp = crate::http::Client::require_auth_success(resp, &url)?;
-        resp.json().context("parsing confirm upload response")
+            .delete_bearer(&url, &token)
+            .with_context(|| format!("DELETE {url}"))?;
+        crate::http::Client::require_auth_success(resp, &url)?;
+        Ok(())
     }
 
     fn ensure_fresh_token(&mut self) -> Result<()> {
@@ -237,26 +186,26 @@ impl ApiClient {
     }
 }
 
-fn upload_init_url(api_url: &str) -> Result<String> {
+fn upload_init_url(api_url: &str, project: &str) -> Result<String> {
     let mut url = url::Url::parse(api_url)?;
     url.path_segments_mut()
         .map_err(|_| anyhow!("cannot modify URL path"))?
-        .push("api")
         .push("v1")
-        .push("artifacts")
-        .push("upload-url");
+        .push("projects")
+        .push(project)
+        .push("artifacts");
     Ok(url.to_string())
 }
 
-fn confirm_upload_url(api_url: &str, artifact_id: &str) -> Result<String> {
+fn delete_artifact_url(api_url: &str, project: &str, artifact_id: &str) -> Result<String> {
     let mut url = url::Url::parse(api_url)?;
     url.path_segments_mut()
         .map_err(|_| anyhow!("cannot modify URL path"))?
-        .push("api")
         .push("v1")
+        .push("projects")
+        .push(project)
         .push("artifacts")
-        .push(artifact_id)
-        .push("confirm-upload");
+        .push(artifact_id);
     Ok(url.to_string())
 }
 
@@ -299,11 +248,11 @@ mod tests {
             .with_body(r#"{"access_token":"new_token","expires_in":3600}"#)
             .create();
 
-        let body = r#"{"artifact_id":"abc","url":"https://example.com/upload","method":"PUT","expires_at":"2025-01-01T00:00:00Z"}"#;
+        let body = r#"{"artifact_id":"abc","upload_url":"https://example.com/upload"}"#;
         let _init = server
-            .mock("POST", "/api/v1/artifacts/upload-url")
+            .mock("POST", "/v1/projects/default/artifacts")
             .match_header("authorization", "Bearer new_token")
-            .with_status(200)
+            .with_status(201)
             .with_header("content-type", "application/json")
             .with_body(body)
             .create();
@@ -319,18 +268,18 @@ mod tests {
 
         let mut client = ApiClient::new_with_key_and_store_dir(cfg, key, dir.path()).unwrap();
         let meta = UploadMeta {
-            model_name: "test".to_string(),
+            name: "test".to_string(),
+            size_bytes: 100,
+            sha256: "deadbeef".repeat(8),
             dtype: "F16".to_string(),
             num_tokens: 32,
-            visibility: None,
-            size_bytes: Some(100),
-            checksum: Some("abc".to_string()),
+            num_layers: 28,
+            quantized: false,
         };
-        let resp = client.init_upload(&meta).unwrap();
+        let resp = client.init_upload("default", &meta).unwrap();
 
         assert_eq!(resp.artifact_id, "abc");
-        assert_eq!(resp.url, "https://example.com/upload");
-        assert_eq!(resp.method, "PUT");
+        assert_eq!(resp.upload_url, "https://example.com/upload");
     }
 
     #[test]
@@ -338,11 +287,11 @@ mod tests {
         let mut server = mockito::Server::new();
         let base = server.url();
 
-        let body = r#"{"artifact_id":"artifact-1","url":"https://example.com/upload","method":"PUT","expires_at":"2025-01-01T00:00:00Z"}"#;
+        let body = r#"{"artifact_id":"artifact-1","upload_url":"https://example.com/upload"}"#;
         let _init = server
-            .mock("POST", "/api/v1/artifacts/upload-url")
+            .mock("POST", "/v1/projects/default/artifacts")
             .match_header("authorization", "Bearer kv_test_key_123")
-            .with_status(200)
+            .with_status(201)
             .with_header("content-type", "application/json")
             .with_body(body)
             .create();
@@ -358,27 +307,52 @@ mod tests {
 
         let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
         let meta = UploadMeta {
-            model_name: "api-key-model".to_string(),
+            name: "api-key-model".to_string(),
+            size_bytes: 200,
+            sha256: "deadbeef".repeat(8),
             dtype: "F16".to_string(),
             num_tokens: 64,
-            visibility: Some("public".to_string()),
-            size_bytes: Some(200),
-            checksum: Some("deadbeef".to_string()),
+            num_layers: 28,
+            quantized: false,
         };
-        let resp = client.init_upload(&meta).unwrap();
+        let resp = client.init_upload("default", &meta).unwrap();
         assert_eq!(resp.artifact_id, "artifact-1");
-        assert_eq!(resp.method, "PUT");
+        assert_eq!(resp.upload_url, "https://example.com/upload");
     }
 
     #[test]
-    fn init_upload_url_uses_api_v1_artifacts_upload_url() {
-        let url = upload_init_url("https://api.example.com").unwrap();
-        assert!(url.contains("/api/v1/artifacts/upload-url"));
+    fn init_upload_url_uses_v1_projects_artifacts() {
+        let url = upload_init_url("https://api.example.com", "default").unwrap();
+        assert!(url.contains("/v1/projects/default/artifacts"));
     }
 
     #[test]
-    fn confirm_upload_url_includes_artifact_id() {
-        let url = confirm_upload_url("https://api.example.com", "abc").unwrap();
-        assert!(url.contains("/api/v1/artifacts/abc/confirm-upload"));
+    fn delete_artifact_url_uses_v1_projects_artifacts_id() {
+        let url = delete_artifact_url("https://api.example.com", "acme", "abc").unwrap();
+        assert!(url.contains("/v1/projects/acme/artifacts/abc"));
+    }
+
+    #[test]
+    fn api_client_uses_api_key_to_delete_artifact() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+
+        let _delete = server
+            .mock("DELETE", "/v1/projects/acme/artifacts/artifact-1")
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .with_status(204)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+            Some("kv_test_key_123".to_string()),
+        )
+        .unwrap();
+
+        let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
+        client.delete_artifact("artifact-1", "acme").unwrap();
     }
 }

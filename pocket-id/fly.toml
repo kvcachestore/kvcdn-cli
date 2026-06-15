@@ -1,0 +1,14 @@
+app = "kvcachestore-pocket-id"
+primary_region = "iad"
+
+[build]
+  image = "registry.fly.io/kvcachestore-pocket-id:branded"
+
+[env]
+  APP_ENV = "production"
+  PUBLIC_APP_URL = "https://pocketid.kvcachestore.com"
+  PORT = "3000"
+
+[[mounts]]
+  source = "pocket_id_data"
+  destination = "/app/backend/data"

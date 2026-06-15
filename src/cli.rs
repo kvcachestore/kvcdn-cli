@@ -197,3 +197,28 @@ pub struct UploadArgs {
     #[arg(long, default_value = "private")]
     pub visibility: String,
 }
+
+/// Delete a remote KV artifact from the hosted KVCDN endpoint.
+#[derive(Parser)]
+pub struct DeleteArgs {
+    /// Artifact ID to delete.
+    pub artifact_id: String,
+    /// Project slug the artifact belongs to. Defaults to the configured default project.
+    #[arg(long)]
+    pub project: Option<String>,
+    /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.
+    #[arg(long)]
+    pub api_url: Option<String>,
+    /// OIDC issuer URL. Falls back to KVCDN_ISSUER_URL, then config, then default.
+    #[arg(long)]
+    pub issuer_url: Option<String>,
+    /// OIDC client ID. Falls back to KVCDN_CLIENT_ID, then config, then default.
+    #[arg(long)]
+    pub client_id: Option<String>,
+    /// API key for non-interactive deletes. Falls back to KVCDN_API_KEY or the stored key.
+    #[arg(long)]
+    pub api_key: Option<String>,
+    /// Skip the interactive confirmation prompt.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+}

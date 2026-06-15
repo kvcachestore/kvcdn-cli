@@ -64,6 +64,14 @@ impl Client {
             .with_context(|| format!("POST {url}"))
     }
 
+    pub fn delete_bearer(&self, url: &str, token: &str) -> Result<Response> {
+        self.inner
+            .delete(url)
+            .bearer_auth(token)
+            .send()
+            .with_context(|| format!("DELETE {url}"))
+    }
+
     /// Map a Portal response to an error when it is not successful.
     ///
     /// `401 Unauthorized` is treated as an expired OIDC session. Callers that

@@ -22,6 +22,38 @@ No authentication is required for local generation, verification, quantization, 
 
 Run `kvcdn login` to authenticate. Use `kvcdn api-key set <key>` to store an API key for non-interactive uploads. Use `kvcdn upload <artifact.kv> --name <name>` to store caches in your hosted KVCDN endpoint. Artifacts are private by default; pass `--visibility public` to make an artifact fetchable without authentication.
 
+## Hosted backend configuration
+
+The `backend/` service is deployed to Fly.io and needs the following secrets set on the app (e.g. `kvcachestore`):
+
+```bash
+fly secrets set --app kvcachestore \
+  KVCDN_S3_ENDPOINT="https://<account-id>.r2.cloudflarestorage.com" \
+  KVCDN_S3_ACCESS_KEY="<r2-access-key-id>" \
+  KVCDN_S3_SECRET_KEY="<r2-secret-access-key>" \
+  KVCDN_S3_BUCKET="<bucket-name>" \
+  KVCDN_ISSUER_URL="https://auth.yourdomain.com" \
+  KVCDN_CLIENT_ID="kvcdn-cli"
+```
+
+- `KVCDN_S3_ENDPOINT` — S3-compatible object storage endpoint (Cloudflare R2, AWS S3, MinIO, etc.).
+- `KVCDN_S3_ACCESS_KEY` — access key ID for the bucket.
+- `KVCDN_S3_SECRET_KEY` — secret access key for the bucket.
+- `KVCDN_S3_BUCKET` — bucket name where uploaded KV artifacts are stored.
+- `KVCDN_ISSUER_URL` — OIDC issuer URL for the Pocket ID (or other OpenID Connect) provider used to authenticate CLI users.
+- `KVCDN_CLIENT_ID` — OIDC client ID the CLI presents to the issuer. This must match a public/PKCE client registered in your OIDC provider.
+
+### Required token permissions
+
+| Service | Token / credential | Required permissions |
+| --- | --- | --- |
+| Cloudflare R2 (or S3-compatible store) | `KVCDN_S3_ACCESS_KEY` + `KVCDN_S3_SECRET_KEY` | `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` on the bucket. The backend generates presigned PUT URLs for uploads and reads/deletes objects directly, so listing the bucket is **not** required. |
+| OIDC provider (Pocket ID) | none stored in backend; public key discovery via `/.well-known/openid-configuration` | The backend only needs to fetch the provider's discovery document and JWKS endpoint, so no client secret or admin token is required. The OIDC client must be configured as **public** with **PKCE** enabled and the callback pattern `http://127.0.0.1:*` (any local port). |
+| Fly.io | your `flyctl` auth token | Permission to `fly apps create`, `fly secrets set`, `fly deploy`, and `fly volumes create` in the target organization. The CLI app (`kvcachestore`) only needs the secrets above; the tunnel sidecar uses a separate Cloudflare tunnel token. |
+| Cloudflare Tunnel | `TUNNEL_TOKEN` for the `cloudflared` sidecar | Permission to run the tunnel (`Access:Apps:Edit` or the tunnel-specific service token, depending on how the token was created). The tunnel only needs to ingress `pocketid.<yourdomain>` to the private Pocket ID app; it does not terminate TLS for the API or object store. |
+
+The CLI reads the same values from `~/.config/kvcdn/config.toml` (or `KVCDN_*` environment variables) so that `kvcdn login`, `kvcdn upload`, and `kvcdn delete` can reach your deployed backend and issuer.
+
 ## License
 
 This project is licensed under the [kvcdn-cli Source-Available License](LICENSE).

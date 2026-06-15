@@ -63,3 +63,22 @@ export function clearJwksCache(): void {
   jwksCache = undefined;
   jwksUrlCache = undefined;
 }
+
+function looksLikeApiKey(token: string): boolean {
+  return token.startsWith("kv_") && token.length > "kv_".length;
+}
+
+export async function verifyBearer(bearer: string): Promise<TokenPayload> {
+  if (looksLikeApiKey(bearer)) {
+    const configuredKey = process.env.KVCDN_API_KEY;
+    if (!configuredKey) {
+      throw new Error("KVCDN_API_KEY is not configured");
+    }
+    if (bearer !== configuredKey) {
+      throw new Error("invalid API key");
+    }
+    return { sub: "api-key" };
+  }
+
+  return verifyToken(bearer);
+}

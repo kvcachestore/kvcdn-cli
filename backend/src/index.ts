@@ -2,21 +2,32 @@ import "dotenv/config";
 import Fastify from "fastify";
 import type { FastifyInstance } from "fastify";
 import { artifactsRoutes } from "./routes/artifacts.js";
+import { apiKeyRoutes } from "./routes/api-keys.js";
 import { oidcRoutes, getOidcKeyPair } from "./routes/oidc.js";
+
+function useMockOidc(): boolean {
+  return !process.env.KVCDN_ISSUER_URL;
+}
 
 export async function build(): Promise<FastifyInstance> {
   const fastify = Fastify({ logger: false });
 
   fastify.get("/health", async () => ({ status: "ok" }));
   fastify.register(artifactsRoutes);
-  fastify.register(oidcRoutes, { prefix: "/oidc" });
+  fastify.register(apiKeyRoutes);
+
+  if (useMockOidc()) {
+    fastify.register(oidcRoutes, { prefix: "/oidc" });
+  }
 
   return fastify;
 }
 
 export async function buildAndInit(): Promise<FastifyInstance> {
   const app = await build();
-  await getOidcKeyPair();
+  if (useMockOidc()) {
+    await getOidcKeyPair();
+  }
   return app;
 }
 

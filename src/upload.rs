@@ -15,7 +15,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         None,
         args.api_key,
     )?;
-    let _project = args.project.unwrap_or(cfg.default_project.clone());
+    let project = args.project.unwrap_or(cfg.default_project.clone());
     let path = &args.path;
 
     // Read artifact metadata, then hash and upload the file using a single handle.
@@ -45,19 +45,20 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     };
 
     let meta = UploadMeta {
-        model_name: args.name,
+        name: args.name,
+        size_bytes,
+        sha256: sha256.clone(),
         dtype: artifact.dtype,
         num_tokens: artifact.num_tokens,
-        visibility: Some(args.visibility),
-        size_bytes: Some(size_bytes),
-        checksum: Some(sha256.clone()),
+        num_layers: artifact.num_layers,
+        quantized: artifact.quantized,
     };
 
     let mut client = ApiClient::new(cfg)?;
     let init = client
-        .init_upload(&meta)
+        .init_upload(&project, &meta)
         .context("failed to initiate upload")?;
-    println!("uploading to {}", init.url);
+    println!("uploading to {}", init.upload_url);
 
     file.rewind()
         .with_context(|| format!("failed to rewind {path}"))?;
@@ -74,7 +75,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         .timeout(std::time::Duration::from_secs(300))
         .build()?;
     let resp = match http
-        .put(&init.url)
+        .put(&init.upload_url)
         .body(reqwest::blocking::Body::sized(reader, size_bytes))
         .send()
     {
@@ -92,11 +93,6 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     }
 
     pb.finish_with_message("upload complete");
-    println!("uploaded {}; confirming with portal", args.path);
-
-    let _confirm = client
-        .confirm_upload(&init.artifact_id, Some(size_bytes), Some(&sha256))
-        .context("failed to confirm upload")?;
 
     println!("Uploaded {} as artifact {}", args.path, init.artifact_id);
     Ok(())

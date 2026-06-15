@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, DeleteObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 let client: S3Client | undefined;
@@ -32,4 +32,14 @@ export async function presignedPutUrl(key: string): Promise<string> {
 
   const command = new PutObjectCommand({ Bucket: bucket, Key: key });
   return getSignedUrl(getClient(), command, { expiresIn: 300 });
+}
+
+export async function deleteObject(key: string): Promise<void> {
+  const bucket = process.env.KVCDN_S3_BUCKET;
+  if (!bucket) {
+    throw new Error("KVCDN_S3_BUCKET is not configured");
+  }
+
+  const command = new DeleteObjectCommand({ Bucket: bucket, Key: key });
+  await getClient().send(command);
 }

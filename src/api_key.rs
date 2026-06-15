@@ -133,7 +133,6 @@ fn verify_url(api_url: &str) -> Result<String> {
     let mut url = url::Url::parse(api_url)?;
     url.path_segments_mut()
         .map_err(|_| anyhow::anyhow!("cannot modify URL path"))?
-        .push("api")
         .push("v1")
         .push("api-keys")
         .push("verify");
