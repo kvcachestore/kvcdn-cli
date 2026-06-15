@@ -21,6 +21,6 @@ jobs:
           version: "0.20.6"
           verb: call
           module: ci/dagger
-          args: deploy-backend . --fly-api-token=env:FLY_API_TOKEN
+          args: deploy-backend --src=. --fly-api-token=env:FLY_API_TOKEN
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
