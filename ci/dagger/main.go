@@ -74,7 +74,7 @@ func (m *Kvcdn) DeployBackend(ctx context.Context, src *dagger.Directory, flyApi
 		WithWorkdir("/backend").
 		WithFile("/usr/local/bin/flyctl", flyInstaller.File("/root/.fly/bin/flyctl")).
 		WithSecretVariable("FLY_API_TOKEN", flyApiToken).
-		WithExec([]string{"sh", "-c", "flyctl deploy --app kvcachestore --local-only --dockerfile Dockerfile"})
+		WithExec([]string{"sh", "-c", "flyctl deploy --app kvcachestore --dockerfile Dockerfile"})
 
 	return deployer.Sync(ctx)
 }
