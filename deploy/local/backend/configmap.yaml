@@ -13,4 +13,8 @@ data:
   KVCDN_S3_BUCKET: "artifacts"
   KVCDN_S3_REGION: "us-east-1"
   KVCDN_S3_FORCE_PATH_STYLE: "true"
+  # The local stack uses the backend's built-in mock OIDC provider. Set this so
+  # auth.ts validates tokens with the mock key pair instead of fetching a
+  # remote JWKS, while still advertising KVCDN_ISSUER_URL to the CLI.
+  KVCDN_MOCK_OIDC: "true"
   KVCDN_OIDC_SUB: "user@kvcdn.local"

@@ -1,4 +1,5 @@
 import { jwtVerify, createRemoteJWKSet } from "jose";
+import { getOidcKeyPair } from "./routes/oidc.js";
 
 export interface TokenPayload extends Record<string, unknown> {
   sub?: string;
@@ -9,6 +10,10 @@ export interface TokenPayload extends Record<string, unknown> {
 
 let jwksCache: ReturnType<typeof createRemoteJWKSet> | undefined;
 let jwksUrlCache: string | undefined;
+
+function isMockOidc(): boolean {
+  return process.env.KVCDN_MOCK_OIDC === "true";
+}
 
 async function resolveJwksUrl(discoveryBase: string): Promise<string> {
   if (jwksUrlCache) return jwksUrlCache;
@@ -37,7 +42,20 @@ async function getJwks(discoveryBase: string): Promise<ReturnType<typeof createR
   return jwksCache;
 }
 
+async function verifyMockToken(token: string): Promise<TokenPayload> {
+  const { privateKey } = await getOidcKeyPair();
+  const { payload } = await jwtVerify(token, privateKey, {
+    issuer: process.env.KVCDN_ISSUER_URL,
+    audience: process.env.KVCDN_CLIENT_ID ?? "kvcdn-cli",
+  });
+  return payload as TokenPayload;
+}
+
 export async function verifyToken(token: string): Promise<TokenPayload> {
+  if (isMockOidc()) {
+    return verifyMockToken(token);
+  }
+
   const rawIssuerUrl = process.env.KVCDN_ISSUER_URL;
   if (!rawIssuerUrl) {
     throw new Error("KVCDN_ISSUER_URL is not configured");

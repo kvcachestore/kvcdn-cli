@@ -6,7 +6,7 @@ import { apiKeyRoutes } from "./routes/api-keys.js";
 import { oidcRoutes, getOidcKeyPair } from "./routes/oidc.js";
 
 function useMockOidc(): boolean {
-  return !process.env.KVCDN_ISSUER_URL;
+  return !process.env.KVCDN_ISSUER_URL || process.env.KVCDN_MOCK_OIDC === "true";
 }
 
 export async function build(): Promise<FastifyInstance> {

@@ -214,7 +214,13 @@ log "login succeeded"
 # Upload artifact
 # -----------------------------------------------------------------------------
 log "running kvcdn upload..."
-"${REPO_ROOT}/target/release/kvcdn" upload "$ARTIFACT_PATH" --name e2e-dummy --project default
+UPLOAD_OUT="/tmp/kvcdn-upload.out"
+"${REPO_ROOT}/target/release/kvcdn" upload "$ARTIFACT_PATH" --name e2e-dummy --project default | tee "$UPLOAD_OUT"
+ARTIFACT_ID=$(grep -oE 'Uploaded .* as artifact [^ ]+$' "$UPLOAD_OUT" | sed 's/.* as artifact //' | tr -d '\n')
+if [[ -z "$ARTIFACT_ID" ]]; then
+  fail "failed to extract artifact_id from kvcdn upload output"
+fi
+log "uploaded artifact id: ${ARTIFACT_ID}"
 
 # -----------------------------------------------------------------------------
 # Verify in MinIO
@@ -231,6 +237,42 @@ fi
 
 log "verified artifact in MinIO:"
 echo "$OBJECTS" | grep "<Key>" | head -n5
+
+# -----------------------------------------------------------------------------
+# List artifacts
+# -----------------------------------------------------------------------------
+log "running kvcdn list..."
+LIST_OUT="/tmp/kvcdn-list.out"
+"${REPO_ROOT}/target/release/kvcdn" list --project default | tee "$LIST_OUT"
+if ! grep -q "$ARTIFACT_ID" "$LIST_OUT"; then
+  fail "kvcdn list did not include uploaded artifact ${ARTIFACT_ID}"
+fi
+log "list includes artifact ${ARTIFACT_ID}"
+
+# -----------------------------------------------------------------------------
+# Download artifact
+# -----------------------------------------------------------------------------
+DOWNLOAD_PATH="${ARTIFACT_DIR}/e2e-downloaded.kv"
+log "running kvcdn download to ${DOWNLOAD_PATH}..."
+"${REPO_ROOT}/target/release/kvcdn" download "$ARTIFACT_ID" --project default --output "$DOWNLOAD_PATH"
+
+if ! cmp -s "$ARTIFACT_PATH" "$DOWNLOAD_PATH"; then
+  fail "downloaded artifact does not match uploaded artifact"
+fi
+log "downloaded artifact matches original"
+
+# -----------------------------------------------------------------------------
+# Delete artifact
+# -----------------------------------------------------------------------------
+log "running kvcdn delete..."
+"${REPO_ROOT}/target/release/kvcdn" delete "$ARTIFACT_ID" --project default --yes
+
+LIST_AFTER="/tmp/kvcdn-list-after.out"
+"${REPO_ROOT}/target/release/kvcdn" list --project default | tee "$LIST_AFTER"
+if grep -q "$ARTIFACT_ID" "$LIST_AFTER"; then
+  fail "kvcdn list still includes deleted artifact ${ARTIFACT_ID}"
+fi
+log "deleted artifact ${ARTIFACT_ID} no longer appears in list"
 
 log "=========================================="
 log "e2e verification passed"
