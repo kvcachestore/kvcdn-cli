@@ -1,5 +1,6 @@
-import { S3Client, DeleteObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import type { Readable } from "node:stream";
 
 let client: S3Client | undefined;
 
@@ -42,4 +43,85 @@ export async function deleteObject(key: string): Promise<void> {
 
   const command = new DeleteObjectCommand({ Bucket: bucket, Key: key });
   await getClient().send(command);
+}
+
+export async function presignedGetUrl(key: string): Promise<string> {
+  const bucket = process.env.KVCDN_S3_BUCKET;
+  if (!bucket) {
+    throw new Error("KVCDN_S3_BUCKET is not configured");
+  }
+
+  const command = new GetObjectCommand({ Bucket: bucket, Key: key });
+  return getSignedUrl(getClient(), command, { expiresIn: 300 });
+}
+
+export async function putObject(key: string, body: Buffer | string, contentType?: string): Promise<void> {
+  const bucket = process.env.KVCDN_S3_BUCKET;
+  if (!bucket) {
+    throw new Error("KVCDN_S3_BUCKET is not configured");
+  }
+
+  const command = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: body,
+    ContentType: contentType ?? "application/octet-stream",
+  });
+  await getClient().send(command);
+}
+
+export async function getObject(key: string): Promise<Buffer> {
+  const bucket = process.env.KVCDN_S3_BUCKET;
+  if (!bucket) {
+    throw new Error("KVCDN_S3_BUCKET is not configured");
+  }
+
+  const command = new GetObjectCommand({ Bucket: bucket, Key: key });
+  const response = await getClient().send(command);
+  if (!response.Body) {
+    throw new Error(`Object not found: ${key}`);
+  }
+
+  const stream = response.Body as Readable;
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+export interface ListedObject {
+  key: string;
+  lastModified?: Date;
+  size?: number;
+}
+
+export async function listObjects(prefix: string): Promise<ListedObject[]> {
+  const bucket = process.env.KVCDN_S3_BUCKET;
+  if (!bucket) {
+    throw new Error("KVCDN_S3_BUCKET is not configured");
+  }
+
+  const objects: ListedObject[] = [];
+  let continuationToken: string | undefined;
+  do {
+    const command = new ListObjectsV2Command({
+      Bucket: bucket,
+      Prefix: prefix,
+      ContinuationToken: continuationToken,
+    });
+    const response = await getClient().send(command);
+    for (const item of response.Contents ?? []) {
+      if (item.Key) {
+        objects.push({
+          key: item.Key,
+          lastModified: item.LastModified,
+          size: item.Size,
+        });
+      }
+    }
+    continuationToken = response.NextContinuationToken;
+  } while (continuationToken);
+
+  return objects;
 }

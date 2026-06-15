@@ -42,9 +42,22 @@ cd cloudflared
 flyctl deploy
 ```
 
+## Branding
+
+The login page and authorize page branding is controlled in the Pocket ID admin UI. After creating the first admin account:
+
+1. Go to `https://pocketid.kvcachestore.com/admin` and sign in as the admin user.
+2. Update the **global login tagline** under Settings → General so it describes KV Cache Store accurately, e.g.:  
+   _"Upload and share quantized LLM KV caches across machines."_
+3. Update the **OIDC client authorize-page statement** for the `KV Cache Store` client under OIDC Clients → `KV Cache Store` → edit, e.g.:  
+   _"KV Cache Store lets you upload and share quantized LLM KV caches between machines."_
+
 ## Back up the SQLite database
+
+The live SQLite database is at `/app/data/pocket-id.db` inside the container, not under `/app/backend/data/`.
 
 ```bash
 flyctl ssh console --app kvcachestore-pocket-id
-sqlite3 /app/backend/data/kvcachestore-pocket-id.db ".backup /data/kvcachestore-pocket-id-$(date +%F).db"
+# Inside the container:
+cp /app/data/pocket-id.db /data/pocket-id-$(date +%F).db
 ```

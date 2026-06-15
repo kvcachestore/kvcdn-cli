@@ -9,9 +9,11 @@ mod continue_mod;
 mod crypto;
 mod delete;
 mod diag;
+mod download;
 mod http;
 mod kv_io;
 mod kv_quant;
+mod list;
 mod login;
 mod logout;
 mod model;
@@ -51,6 +53,10 @@ enum Cli {
     ApiKey(cli::ApiKeyArgs),
     /// Upload a KV artifact to KVCDN.
     Upload(cli::UploadArgs),
+    /// List remote KV artifacts in a KVCDN project.
+    List(cli::ListArgs),
+    /// Download a remote KV artifact from KVCDN.
+    Download(cli::DownloadArgs),
     /// Delete a remote KV artifact from KVCDN.
     Delete(cli::DeleteArgs),
 }
@@ -71,6 +77,8 @@ fn main() -> Result<()> {
             cli::ApiKeyCommand::Clear => api_key::clear(),
         },
         Cli::Upload(args) => upload::run(args),
+        Cli::List(args) => list::run(args),
+        Cli::Download(args) => download::run(args),
         Cli::Delete(args) => delete::run(args),
     }
 }

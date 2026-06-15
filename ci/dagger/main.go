@@ -58,3 +58,23 @@ func (m *Kvcdn) Release(ctx context.Context, src *dagger.Directory) (*dagger.Dir
 
 	return m.Build(ctx, src)
 }
+
+// DeployBackend builds the backend Docker image and deploys it to Fly.io.
+// It expects a FLY_API_TOKEN secret to be available in the Dagger environment.
+func (m *Kvcdn) DeployBackend(ctx context.Context, src *dagger.Directory, flyApiToken *dagger.Secret) (*dagger.Container, error) {
+	backend := src.Directory("backend")
+
+	flyInstaller := dag.Container().
+		From("alpine:latest").
+		WithExec([]string{"sh", "-c", "curl -L https://fly.io/install.sh | sh"})
+
+	deployer := dag.Container().
+		From("node:22-alpine").
+		WithDirectory("/backend", backend).
+		WithWorkdir("/backend").
+		WithFile("/usr/local/bin/flyctl", flyInstaller.File("/root/.fly/bin/flyctl")).
+		WithSecretVariable("FLY_API_TOKEN", flyApiToken).
+		WithExec([]string{"sh", "-c", "flyctl deploy --app kvcachestore --local-only --dockerfile Dockerfile"})
+
+	return deployer.Sync(ctx)
+}

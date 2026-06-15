@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeAll, afterAll, beforeEach } from "@jest/globals";
+import { describe, expect, it, beforeAll, afterAll, beforeEach, jest } from "@jest/globals";
 import type { FastifyInstance } from "fastify";
 
 process.env.KVCDN_S3_ENDPOINT = "https://s3.test.example";
@@ -6,6 +6,32 @@ process.env.KVCDN_S3_ACCESS_KEY = "test-key";
 process.env.KVCDN_S3_SECRET_KEY = "test-secret";
 process.env.KVCDN_S3_BUCKET = "test-bucket";
 process.env.KVCDN_CLIENT_ID = "kvcdn-cli";
+
+const storedObjects = new Map<string, Buffer>();
+
+jest.unstable_mockModule("../s3.js", () => {
+  return {
+    __esModule: true,
+    presignedPutUrl: async (key: string) => `https://s3.test.example/test-bucket/${key}?presigned=true`,
+    presignedGetUrl: async (key: string) => `https://s3.test.example/test-bucket/${key}?download=true`,
+    putObject: async (key: string, body: Buffer | string) => {
+      storedObjects.set(key, Buffer.isBuffer(body) ? body : Buffer.from(body, "utf-8"));
+    },
+    getObject: async (key: string) => {
+      const value = storedObjects.get(key);
+      if (!value) throw new Error(`Object not found: ${key}`);
+      return value;
+    },
+    deleteObject: async (key: string) => {
+      storedObjects.delete(key);
+    },
+    listObjects: async (prefix: string) => {
+      return Array.from(storedObjects.keys())
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => ({ key, lastModified: new Date(), size: storedObjects.get(key)?.length ?? 0 }));
+    },
+  };
+});
 
 async function startTestServer(port = 0): Promise<{ app: FastifyInstance; url: string }> {
   const { buildAndInit } = await import("../index.js");
@@ -129,6 +155,57 @@ describe("POST /v1/projects/:project/artifacts", () => {
       method: "DELETE",
       headers: { authorization: "Bearer not-a-real-token" },
     });
+    expect(response.status).toBe(401);
+  });
+
+  it("lists artifacts for a project", async () => {
+    const token = await getAccessToken();
+    const uploadResponse = await fetch(`${baseUrl}/v1/projects/acme/artifacts`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(meta),
+    });
+    expect(uploadResponse.status).toBe(201);
+
+    const listResponse = await fetch(`${baseUrl}/v1/projects/acme/artifacts`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(listResponse.status).toBe(200);
+    const body = (await listResponse.json()) as { artifacts: Array<{ artifact_id: string; name: string }> };
+    expect(body.artifacts.length).toBeGreaterThan(0);
+    expect(body.artifacts[body.artifacts.length - 1].name).toBe(meta.name);
+  });
+
+  it("returns a presigned download URL for an existing artifact", async () => {
+    const token = await getAccessToken();
+    const uploadResponse = await fetch(`${baseUrl}/v1/projects/acme/artifacts`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(meta),
+    });
+    expect(uploadResponse.status).toBe(201);
+    const { artifact_id: artifactId } = (await uploadResponse.json()) as { artifact_id: string };
+
+    const downloadResponse = await fetch(`${baseUrl}/v1/projects/acme/artifacts/${artifactId}/download`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(downloadResponse.status).toBe(200);
+    const body = (await downloadResponse.json()) as { artifact_id: string; download_url: string };
+    expect(body.artifact_id).toBe(artifactId);
+    expect(body.download_url).toContain(`artifacts/projects/acme/${artifactId}/${meta.name}`);
+    expect(body.download_url).toContain("download=true");
+  });
+
+  it("returns 404 when downloading a missing artifact", async () => {
+    const token = await getAccessToken();
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts/00000000-0000-0000-0000-000000000000/download`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(404);
+  });
+
+  it("returns 401 when listing without authorization", async () => {
+    const response = await fetch(`${baseUrl}/v1/projects/acme/artifacts`);
     expect(response.status).toBe(401);
   });
 });

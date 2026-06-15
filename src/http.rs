@@ -35,6 +35,15 @@ impl Client {
             .with_context(|| format!("GET {url}"))
     }
 
+    /// Perform a bearer-authenticated `GET`.
+    pub fn get_bearer(&self, url: &str, token: &str) -> Result<Response> {
+        self.inner
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .with_context(|| format!("GET {url}"))
+    }
+
     /// Perform a bearer-authenticated `POST` with a JSON body.
     pub fn post_json<B: Serialize>(&self, url: &str, token: &str, body: &B) -> Result<Response> {
         self.inner

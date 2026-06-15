@@ -17,6 +17,30 @@ pub struct UploadMeta {
     pub quantized: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactMeta {
+    pub artifact_id: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub dtype: String,
+    pub num_tokens: usize,
+    pub num_layers: usize,
+    pub quantized: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ListArtifactsResponse {
+    pub artifacts: Vec<ArtifactMeta>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DownloadInitResponse {
+    pub artifact_id: String,
+    pub download_url: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct UploadInitResponse {
     pub artifact_id: String,
@@ -133,6 +157,30 @@ impl ApiClient {
         Ok(())
     }
 
+    pub fn list_artifacts(&mut self, project: &str) -> Result<Vec<ArtifactMeta>> {
+        let token = self.bearer_token()?;
+        let url = list_artifacts_url(&self.cfg.api_url, project)?;
+        let resp = self
+            .client
+            .get_bearer(&url, &token)
+            .with_context(|| format!("GET {url}"))?;
+        let resp = crate::http::Client::require_auth_success(resp, &url)?;
+        let body: ListArtifactsResponse = resp.json().context("parsing artifact list response")?;
+        Ok(body.artifacts)
+    }
+
+    pub fn get_download_url(&mut self, artifact_id: &str, project: &str) -> Result<DownloadInitResponse> {
+        let token = self.bearer_token()?;
+        let url = download_artifact_url(&self.cfg.api_url, project, artifact_id)?;
+        let resp = self
+            .client
+            .get_bearer(&url, &token)
+            .with_context(|| format!("GET {url}"))?;
+        let resp = crate::http::Client::require_auth_success(resp, &url)?;
+        let body: DownloadInitResponse = resp.json().context("parsing download init response")?;
+        Ok(body)
+    }
+
     fn ensure_fresh_token(&mut self) -> Result<()> {
         let tokens = match &mut self.auth {
             Auth::Oidc(tokens) => tokens,
@@ -206,6 +254,30 @@ fn delete_artifact_url(api_url: &str, project: &str, artifact_id: &str) -> Resul
         .push(project)
         .push("artifacts")
         .push(artifact_id);
+    Ok(url.to_string())
+}
+
+fn list_artifacts_url(api_url: &str, project: &str) -> Result<String> {
+    let mut url = url::Url::parse(api_url)?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow!("cannot modify URL path"))?
+        .push("v1")
+        .push("projects")
+        .push(project)
+        .push("artifacts");
+    Ok(url.to_string())
+}
+
+fn download_artifact_url(api_url: &str, project: &str, artifact_id: &str) -> Result<String> {
+    let mut url = url::Url::parse(api_url)?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow!("cannot modify URL path"))?
+        .push("v1")
+        .push("projects")
+        .push(project)
+        .push("artifacts")
+        .push(artifact_id)
+        .push("download");
     Ok(url.to_string())
 }
 
@@ -330,6 +402,18 @@ mod tests {
     fn delete_artifact_url_uses_v1_projects_artifacts_id() {
         let url = delete_artifact_url("https://api.example.com", "acme", "abc").unwrap();
         assert!(url.contains("/v1/projects/acme/artifacts/abc"));
+    }
+
+    #[test]
+    fn list_artifacts_url_uses_v1_projects_artifacts() {
+        let url = list_artifacts_url("https://api.example.com", "acme").unwrap();
+        assert!(url.contains("/v1/projects/acme/artifacts"));
+    }
+
+    #[test]
+    fn download_artifact_url_uses_v1_projects_artifacts_id_download() {
+        let url = download_artifact_url("https://api.example.com", "acme", "abc").unwrap();
+        assert!(url.contains("/v1/projects/acme/artifacts/abc/download"));
     }
 
     #[test]

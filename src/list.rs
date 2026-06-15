@@ -1,0 +1,59 @@
+use crate::api::ApiClient;
+use crate::config::Config;
+use anyhow::{Context, Result};
+
+pub fn run(args: crate::cli::ListArgs) -> Result<()> {
+    let cfg = Config::load(
+        args.api_url,
+        args.issuer_url,
+        args.client_id,
+        None,
+        args.api_key,
+    )?;
+    let project = args.project.unwrap_or(cfg.default_project.clone());
+
+    let mut client = ApiClient::new(cfg)?;
+    let artifacts = client
+        .list_artifacts(&project)
+        .context("failed to list artifacts")?;
+
+    match args.format.as_str() {
+        "json" => {
+            println!("{}", serde_json::to_string_pretty(&artifacts)?);
+        }
+        "ids" => {
+            for artifact in artifacts {
+                println!("{}", artifact.artifact_id);
+            }
+        }
+        _ => {
+            if artifacts.is_empty() {
+                println!("No artifacts in project {}.", project);
+                return Ok(());
+            }
+            println!("{:<36} {:<8} {:>12} {}", "ARTIFACT ID", "TOKENS", "SIZE", "NAME");
+            for artifact in artifacts {
+                println!(
+                    "{:<36} {:<8} {:>12} {}",
+                    artifact.artifact_id,
+                    artifact.num_tokens,
+                    format_size(artifact.size_bytes),
+                    artifact.name
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn format_size(bytes: u64) -> String {
+    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit_index = 0;
+    while value >= 1024.0 && unit_index + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit_index += 1;
+    }
+    format!("{:.2} {}", value, UNITS[unit_index])
+}
