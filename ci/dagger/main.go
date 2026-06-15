@@ -65,7 +65,7 @@ func (m *Kvcdn) DeployBackend(ctx context.Context, src *dagger.Directory, flyApi
 	backend := src.Directory("backend")
 
 	flyInstaller := dag.Container().
-		From("alpine:latest").
+		From("alpine/curl").
 		WithExec([]string{"sh", "-c", "curl -L https://fly.io/install.sh | sh"})
 
 	deployer := dag.Container().

@@ -6,6 +6,7 @@ on:
     paths:
       - "backend/**"
       - "ci/dagger/**"
+      - ".github/workflows/dagger-deploy.yml"
   workflow_dispatch:
 
 jobs:
