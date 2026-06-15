@@ -210,9 +210,9 @@ limited to deploying only that app and is valid for one year:
 flyctl tokens create deploy -a kvcachestore -x 8760h
 ```
 
-The pipeline builds the backend Docker image locally inside Dagger and deploys it
-to Fly.io with `flyctl deploy --local-only`, so the image stays private and is
-never pushed to a public registry.
+The pipeline builds the backend Docker image inside Dagger and pushes it to Fly.io's
+private app registry, then deploys it to the `kvcachestore` app. The image is never
+pushed to a public registry.
 
 ## Limits
 
