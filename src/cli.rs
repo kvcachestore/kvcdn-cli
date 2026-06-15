@@ -83,7 +83,7 @@ pub struct PlotArgs {
     pub csv_path: Option<String>,
 }
 
-/// Quantize a KV artifact and optionally verify continuation accuracy.
+/// Quantize a KV artifact and run optional token-exact verification.
 #[derive(Parser)]
 pub struct QuantArgs {
     /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
@@ -138,7 +138,7 @@ pub struct LoginArgs {
     pub client_id: Option<String>,
 }
 
-/// Remove stored OIDC tokens and API keys from this machine.
+/// Remove stored OIDC tokens and API key from this machine.
 #[derive(Parser)]
 pub struct LogoutArgs {}
 
@@ -175,7 +175,7 @@ pub enum ApiKeyCommand {
 pub struct UploadArgs {
     /// Path to the KV artifact file produced by `kvcdn verify` or `kvcdn quant`.
     pub path: String,
-    /// Model name to record as metadata for the uploaded artifact.
+    /// Name to assign to the uploaded KV artifact.
     #[arg(long)]
     pub name: String,
     /// Project slug to upload into. Defaults to the configured default project.

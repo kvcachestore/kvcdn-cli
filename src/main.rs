@@ -44,9 +44,9 @@ enum Cli {
     Quant(cli::QuantArgs),
     /// Authenticate with the hosted KVCDN service.
     Login(cli::LoginArgs),
-    /// Remove stored credentials.
+    /// Remove stored OIDC tokens and API key.
     Logout(cli::LogoutArgs),
-    /// Manage stored API keys.
+    /// Manage the stored KVCDN API key.
     ApiKey(cli::ApiKeyArgs),
     /// Upload a KV artifact to KVCDN.
     Upload(cli::UploadArgs),

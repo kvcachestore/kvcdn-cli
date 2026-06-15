@@ -8,9 +8,11 @@ Releasable command-line tool for KV-cache generation, verification, quantization
 - `kvcdn diag` — logits-level diagnostic comparing scratch vs. KV-cache paths.
 - `kvcdn benchmark` — measure prefill vs. continuation speedup.
 - `kvcdn plot` — summarize benchmark results.
-- `kvcdn quant` — quantize a KV artifact and verify continuation accuracy.
+- `kvcdn quant` — quantize a KV artifact and optionally run token-exact verification.
 - `kvcdn login` — authenticate with the hosted service via OIDC.
-- `kvcdn upload` — upload a KV artifact to your private hosted endpoint.
+- `kvcdn logout` — remove stored OIDC tokens and API key.
+- `kvcdn api-key` — manage the stored KVCDN API key.
+- `kvcdn upload` — upload a KV artifact to your hosted KVCDN endpoint.
 
 ## Local-only usage
 
@@ -18,7 +20,7 @@ No authentication is required for local generation, verification, quantization, 
 
 ## Hosted usage
 
-Run `kvcdn login` to authenticate. Use `kvcdn upload <artifact.kv> --name <name>` to store caches in your private hosted endpoint.
+Run `kvcdn login` to authenticate. Use `kvcdn api-key set <key>` to store an API key for non-interactive uploads. Use `kvcdn upload <artifact.kv> --name <name>` to store caches in your hosted KVCDN endpoint. Artifacts are private by default; pass `--visibility public` to make an artifact fetchable without authentication.
 
 ## License
 
