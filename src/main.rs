@@ -8,6 +8,7 @@ mod config;
 mod continue_mod;
 mod crypto;
 mod diag;
+mod http;
 mod kv_io;
 mod kv_quant;
 mod login;
@@ -28,16 +29,26 @@ use clap::Parser;
 
 #[derive(Parser)]
 #[command(name = "kvcdn")]
-#[command(about = "KV-cache reuse toolkit (Rust)")]
+#[command(about = "KVCDN CLI: generate, verify, quantize, benchmark, and share LLM KV caches")]
+#[command(version)]
 enum Cli {
+    /// Verify a saved KV cache produces token-exact output.
     Verify(cli::VerifyArgs),
+    /// Compare scratch-prefill vs. KV-cache logits.
     Diag(cli::DiagArgs),
+    /// Measure prefill vs. continuation speedup.
     Benchmark(cli::BenchmarkArgs),
+    /// Plot benchmark results from a CSV.
     Plot(cli::PlotArgs),
+    /// Quantize a KV artifact and optionally verify accuracy.
     Quant(cli::QuantArgs),
+    /// Authenticate with the hosted KVCDN service.
     Login(cli::LoginArgs),
+    /// Remove stored credentials.
     Logout(cli::LogoutArgs),
+    /// Manage stored API keys.
     ApiKey(cli::ApiKeyArgs),
+    /// Upload a KV artifact to KVCDN.
     Upload(cli::UploadArgs),
 }
 

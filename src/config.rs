@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::path::Path;
 
-const DEFAULT_API_URL: &str = "http://localhost:3000";
-const DEFAULT_ISSUER_URL: &str = "https://id.kvcdn.example.com";
+const DEFAULT_API_URL: &str = "https://api.kvcachestore.com";
+const DEFAULT_ISSUER_URL: &str = "https://id.kvcachestore.com";
 const DEFAULT_CLIENT_ID: &str = "kvcdn-cli";
 const DEFAULT_PROJECT: &str = "default";
 

@@ -1,96 +1,148 @@
 use clap::Parser;
 
+/// Verify that loading a saved KV cache produces token-exact output.
 #[derive(Parser)]
 pub struct VerifyArgs {
+    /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
     #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
     pub model: String,
+    /// Number of continuation tokens to generate and compare.
     #[arg(long, default_value_t = 32)]
     pub n: usize,
+    /// Path to read or write the KV artifact. If omitted, a temporary file is used.
     #[arg(long)]
     pub kv_path: Option<String>,
+    /// Path to a text file containing the long context to prefill.
     #[arg(long)]
     pub context_file: Option<String>,
-    #[arg(long, default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:")]
+    /// Question appended to the context to trigger continuation generation.
+    #[arg(
+        long,
+        default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:"
+    )]
     pub question: String,
 }
 
+/// Logits-level diagnostic comparing scratch-prefill vs. KV-cache continuation paths.
 #[derive(Parser)]
 pub struct DiagArgs {
+    /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
     #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
     pub model: String,
+    /// Path to write the diagnostic report. Prints to stdout if omitted.
     #[arg(long)]
     pub output: Option<String>,
+    /// Path to a text file containing the long context to prefill.
     #[arg(long)]
     pub context_file: Option<String>,
-    #[arg(long, default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:")]
+    /// Question appended to the context to trigger continuation generation.
+    #[arg(
+        long,
+        default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:"
+    )]
     pub question: String,
 }
 
+/// Measure full-prefill cost against resident-KV continuation speedup.
 #[derive(Parser)]
 pub struct BenchmarkArgs {
+    /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
     #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
     pub model: String,
+    /// Comma-separated list of context lengths (tokens) to benchmark.
     #[arg(long, value_delimiter = ',')]
     pub lengths: Option<Vec<usize>>,
+    /// Path to write the CSV results. Prints summary tables if omitted.
     #[arg(long)]
     pub output: Option<String>,
+    /// Number of repetitions per context length.
     #[arg(long, default_value_t = 5)]
     pub reps: usize,
+    /// Path to a text file containing the long context to prefill.
     #[arg(long)]
     pub context_file: Option<String>,
-    #[arg(long, default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:")]
+    /// Question appended to the context to trigger continuation generation.
+    #[arg(
+        long,
+        default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:"
+    )]
     pub question: String,
+    /// Device to run on: cpu, cuda, or metal. Auto-selected when omitted.
     #[arg(long, value_parser = crate::model::parse_device)]
     pub device: Option<candle_core::Device>,
 }
 
+/// Plot benchmark results from a CSV file.
 #[derive(Parser)]
 pub struct PlotArgs {
+    /// Hugging Face model identifier used in the plot title and output filename.
     #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
     pub model: String,
+    /// Path to the CSV produced by `kvcdn benchmark --output`.
     #[arg(long)]
     pub csv_path: Option<String>,
 }
 
+/// Quantize a KV artifact and optionally verify continuation accuracy.
 #[derive(Parser)]
 pub struct QuantArgs {
+    /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
     #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
     pub model: String,
+    /// Path to the input KV artifact. If omitted, one is generated from the context.
     #[arg(long)]
     pub input: Option<String>,
+    /// Path to write the quantized KV artifact.
     #[arg(long)]
     pub output: Option<String>,
+    /// Number of context tokens to prefill before quantizing.
     #[arg(long, default_value_t = 64)]
     pub context_tokens: usize,
+    /// Number of continuation tokens to generate when verifying.
     #[arg(long, default_value_t = 8)]
     pub n: usize,
+    /// Also run token-exact verification after quantization.
     #[arg(long)]
     pub verify: bool,
+    /// Path to a text file containing the long context to prefill.
     #[arg(long)]
     pub context_file: Option<String>,
-    #[arg(long, default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:")]
+    /// Question appended to the context to trigger continuation generation.
+    #[arg(
+        long,
+        default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:"
+    )]
     pub question: String,
+    /// Target dequantized dtype: F32, F16, BF16, I8, U8, I4, U4.
     #[arg(long, default_value = "I8")]
     pub target_dtype: String,
+    /// Device to run on: cpu, cuda, or metal. Auto-selected when omitted.
     #[arg(long, value_parser = crate::model::parse_device)]
     pub device: Option<candle_core::Device>,
 }
 
+/// Authenticate with the hosted KVCDN service via OIDC.
 #[derive(Parser)]
 pub struct LoginArgs {
+    /// Do not open a browser; print the authorization URL instead.
     #[arg(long)]
     pub no_browser: bool,
+    /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.
     #[arg(long)]
     pub api_url: Option<String>,
+    /// OIDC issuer URL. Falls back to KVCDN_ISSUER_URL, then config, then default.
     #[arg(long)]
     pub issuer_url: Option<String>,
+    /// OIDC client ID. Falls back to KVCDN_CLIENT_ID, then config, then default.
     #[arg(long)]
     pub client_id: Option<String>,
 }
 
+/// Remove stored OIDC tokens and API keys from this machine.
 #[derive(Parser)]
 pub struct LogoutArgs {}
 
+/// Manage the stored KVCDN API key.
 #[derive(Parser)]
 pub struct ApiKeyArgs {
     #[command(subcommand)]
@@ -101,13 +153,16 @@ pub struct ApiKeyArgs {
 pub enum ApiKeyCommand {
     /// Save a kvcachestore API key (kv_<uuid>) encrypted on disk.
     Set {
+        /// The API key copied from the KVCDN dashboard.
         #[arg(value_name = "KEY")]
         key: String,
     },
     /// Check the stored (or provided) API key against the portal.
     Verify {
+        /// API key to verify. Uses the stored key if omitted.
         #[arg(long)]
         api_key: Option<String>,
+        /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.
         #[arg(long)]
         api_url: Option<String>,
     },
@@ -115,21 +170,30 @@ pub enum ApiKeyCommand {
     Clear,
 }
 
+/// Upload a KV artifact to the hosted KVCDN endpoint.
 #[derive(Parser)]
 pub struct UploadArgs {
+    /// Path to the KV artifact file produced by `kvcdn verify` or `kvcdn quant`.
     pub path: String,
+    /// Model name to record as metadata for the uploaded artifact.
     #[arg(long)]
     pub name: String,
+    /// Project slug to upload into. Defaults to the configured default project.
     #[arg(long)]
     pub project: Option<String>,
+    /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.
     #[arg(long)]
     pub api_url: Option<String>,
+    /// OIDC issuer URL. Falls back to KVCDN_ISSUER_URL, then config, then default.
     #[arg(long)]
     pub issuer_url: Option<String>,
+    /// OIDC client ID. Falls back to KVCDN_CLIENT_ID, then config, then default.
     #[arg(long)]
     pub client_id: Option<String>,
+    /// API key for non-interactive uploads. Falls back to KVCDN_API_KEY or the stored key.
     #[arg(long)]
     pub api_key: Option<String>,
+    /// Artifact visibility: public (fetchable without auth) or private.
     #[arg(long, default_value = "private")]
     pub visibility: String,
 }
