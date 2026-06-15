@@ -48,9 +48,9 @@ kvcdn delete <artifact-id> --project acme --yes
 2. **Deploy the OIDC provider.** Follow `pocket-id/README.md` to deploy a private Pocket ID instance behind a Cloudflare Tunnel. Register a public/PKCE client for the CLI with callback pattern `http://127.0.0.1:*`.
 3. **Create the Fly.io app.** From `backend/`, run `fly apps create kvcachestore`.
 4. **Set the backend secrets.** Use the `fly secrets set` command shown in [Hosted backend configuration](#hosted-backend-configuration).
-5. **Deploy the backend.** Push to `main` to trigger `.github/workflows/dagger-deploy.yml`, or run locally with a `FLY_API_TOKEN`:
+5. **Deploy the backend.** Run the Dagger deploy pipeline locally with a `FLY_API_TOKEN`:
    ```bash
-   dagger call -m ci/dagger deploy-backend --source=. --fly-api-token=env:FLY_API_TOKEN
+   dagger call -m ci/dagger deploy-backend --src=. --fly-api-token=env:FLY_API_TOKEN
    ```
 6. **Configure the CLI.** Create `~/.config/kvcdn/config.toml`:
    ```toml
@@ -195,16 +195,13 @@ x86-64 Linux binary, packaging it as `dist/kvcdn-x86_64-unknown-linux-gnu.tar.gz
 
 ### CI/CD deploy workflow
 
-The repository uses Dagger (not GitHub Actions) for deployments. The workflow in
-`.github/workflows/dagger-deploy.yml` triggers on every push to `main` that touches
-`backend/**` or `ci/dagger/**`, and can also be run manually:
+The repository uses Dagger (not GitHub Actions) for deployments. Run the deploy
+pipeline locally after setting `FLY_API_TOKEN` in your environment:
 
 ```bash
-# Manually from GitHub UI or CLI after setting FLY_API_TOKEN in repo secrets
-dagger call -m ci/dagger deploy-backend --source=. --fly-api-token=env:FLY_API_TOKEN
+export FLY_API_TOKEN="$(flyctl tokens create deploy -a kvcachestore -x 8760h)"
+dagger call -m ci/dagger deploy-backend --src=. --fly-api-token=env:FLY_API_TOKEN
 ```
-
-#### Creating the Fly.io deploy token
 
 Create an app-scoped deploy token for the `kvcachestore` app. This token is
 limited to deploying only that app and is valid for one year:
@@ -213,16 +210,9 @@ limited to deploying only that app and is valid for one year:
 flyctl tokens create deploy -a kvcachestore -x 8760h
 ```
 
-Copy the entire token from the output (including the `FlyV1` prefix and trailing
-space) and add it as a GitHub repository secret named `FLY_API_TOKEN`:
-
-```bash
-flyctl tokens create deploy -a kvcachestore -x 8760h | gh secret set FLY_API_TOKEN --repo kvcachestore/kvcdn-cli
-```
-
-The workflow builds the backend Docker image locally inside the Dagger pipeline
-and deploys it to Fly.io with `flyctl deploy --local-only`, so the image stays
-private and is never pushed to a public registry.
+The pipeline builds the backend Docker image locally inside Dagger and deploys it
+to Fly.io with `flyctl deploy --local-only`, so the image stays private and is
+never pushed to a public registry.
 
 ## Limits
 
