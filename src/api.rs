@@ -71,9 +71,9 @@ impl ApiClient {
             Auth::ApiKey(api_key)
         } else {
             let store = TokenStore::new(&store_dir);
-            let tokens = store
-                .load(&key)?
-                .ok_or_else(|| anyhow!("not logged in; run `kvcdn login` or `kvcdn api-key set <key>`"))?;
+            let tokens = store.load(&key)?.ok_or_else(|| {
+                anyhow!("not logged in; run `kvcdn login` or `kvcdn api-key set <key>`")
+            })?;
             Auth::Oidc(tokens)
         };
 

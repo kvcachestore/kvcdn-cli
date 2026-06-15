@@ -53,8 +53,14 @@ pub fn decrypt(ciphertext: &[u8], key: &Key) -> Result<Vec<u8>> {
 
 #[allow(dead_code)]
 pub fn load_or_create_key() -> Result<Key> {
-    if let Some(key) = load_key_from_keyring()? {
-        return Ok(key);
+    match load_key_from_keyring() {
+        Ok(Some(key)) => return Ok(key),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!(
+                "warning: OS keyring unavailable ({e}); falling back to file-based key storage."
+            );
+        }
     }
     load_or_create_key_file()
 }

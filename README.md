@@ -96,8 +96,18 @@ kvcdn quant --context-file context.txt --question "What is the main point?" \
 ## Build
 
 ```bash
+# Local debug build
+cargo build
+
+# Local release build
 cargo build --release
+
+# Reproducible containerized release build (exports to ./dist/)
+./scripts/build-release.sh
 ```
+
+The Dagger pipeline runs lint checks, tests, then builds and strips an
+x86-64 Linux binary, packaging it as `dist/kvcdn-x86_64-unknown-linux-gnu.tar.gz`.
 
 ## License
 
