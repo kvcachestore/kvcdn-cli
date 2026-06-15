@@ -20,8 +20,7 @@ pub fn run(args: DiagArgs) -> Result<()> {
     let mut bundle = load_model(&args.model, DEFAULT_REVISION, DType::F16)?;
 
     let context = if let Some(path) = &args.context_file {
-        fs::read_to_string(path)
-            .with_context(|| format!("reading context file {path:?}"))?
+        fs::read_to_string(path).with_context(|| format!("reading context file {path:?}"))?
     } else {
         ("Retrieval-augmented generation reuses documents across many ".to_string()
             + "queries. Prefilling the same long document repeatedly wastes "
@@ -71,10 +70,23 @@ pub fn run(args: DiagArgs) -> Result<()> {
         .to_scalar::<f32>()?;
 
     println!("ctx_len={}  q_len={}", ctx_tokens.len(), q_tokens.len());
-    println!("A argmax token: {a_argmax} -> {:?}", decode_one(&bundle.tokenizer, a_argmax));
-    println!("B argmax token: {b_argmax} -> {:?}", decode_one(&bundle.tokenizer, b_argmax));
+    println!(
+        "A argmax token: {a_argmax} -> {:?}",
+        decode_one(&bundle.tokenizer, a_argmax)
+    );
+    println!(
+        "B argmax token: {b_argmax} -> {:?}",
+        decode_one(&bundle.tokenizer, b_argmax)
+    );
     println!("max abs logit diff: {diff:.4}");
-    println!("{}", if a_argmax == b_argmax { "MATCH" } else { "MISMATCH" });
+    println!(
+        "{}",
+        if a_argmax == b_argmax {
+            "MATCH"
+        } else {
+            "MISMATCH"
+        }
+    );
 
     let top_a = top_k_tokens(&logits_a, &bundle.tokenizer, 5)?;
     let top_b = top_k_tokens(&logits_b, &bundle.tokenizer, 5)?;
@@ -90,7 +102,11 @@ fn decode_one(tokenizer: &tokenizers::Tokenizer, id: u32) -> String {
         .unwrap_or_else(|_| format!("<decode_error:{id}>"))
 }
 
-fn top_k_tokens(logits: &Tensor, _tokenizer: &tokenizers::Tokenizer, k: usize) -> Result<Vec<(u32, f32)>> {
+fn top_k_tokens(
+    logits: &Tensor,
+    _tokenizer: &tokenizers::Tokenizer,
+    k: usize,
+) -> Result<Vec<(u32, f32)>> {
     let flat = logits.flatten(0, logits.dims().len() - 1)?;
     let flat = flat.to_dtype(DType::F32)?;
     let data = flat.to_vec1::<f32>()?;

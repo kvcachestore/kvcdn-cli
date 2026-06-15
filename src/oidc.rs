@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::token_store::Tokens;
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -21,11 +19,11 @@ pub fn discover(issuer_url: &str) -> Result<OidcConfig> {
         "{}/.well-known/openid-configuration",
         issuer_url.trim_end_matches('/')
     );
-    let resp = reqwest::blocking::get(&url)
+    let client = crate::http::Client::default_timeout()?;
+    let resp = client
+        .get(&url)
         .with_context(|| format!("fetching OIDC discovery from {url}"))?;
-    if !resp.status().is_success() {
-        anyhow::bail!("OIDC discovery returned {}", resp.status());
-    }
+    let resp = crate::http::Client::require_success(resp, &url)?;
     resp.json().context("parsing OIDC discovery document")
 }
 
@@ -93,11 +91,9 @@ pub fn exchange_code(
     params.insert("redirect_uri", redirect_uri);
     params.insert("code_verifier", &pkce.verifier);
 
-    let client = reqwest::blocking::Client::new();
+    let client = crate::http::Client::default_timeout()?;
     let resp = client
-        .post(&cfg.token_endpoint)
-        .form(&params)
-        .send()
+        .post_form(&cfg.token_endpoint, &params)
         .context("POST to token endpoint")?;
 
     if !resp.status().is_success() {

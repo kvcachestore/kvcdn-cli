@@ -94,23 +94,16 @@ pub fn verify(api_key: Option<String>, api_url: Option<String>) -> Result<()> {
     let cfg = Config::load(api_url, None, None, None, Some(key.clone()))?;
     let url = verify_url(&cfg.api_url)?;
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    let client = crate::http::Client::default_timeout()?;
     let resp = client
-        .post(&url)
-        .bearer_auth(&key)
-        .send()
+        .post_empty_bearer(&url, &key)
         .with_context(|| format!("POST {url}"))?;
 
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
         println!("API key is invalid or revoked.");
         return Ok(());
     }
-    if !resp.status().is_success() {
-        let text = resp.text().unwrap_or_default();
-        anyhow::bail!("verification failed: {text}");
-    }
+    let resp = crate::http::Client::require_success(resp, &url)?;
 
     #[derive(serde::Deserialize)]
     struct VerifyResponse {

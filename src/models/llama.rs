@@ -3,7 +3,7 @@
 //! Adapted from `candle-transformers` 0.10.2. The upstream `Cache` keeps K/V
 //! tensors internally; this version owns the cache inside the model and exposes
 //! `get_kv_cache` / `set_kv_cache` via the `CausalLM` trait.
-use candle_core::{DType, Device, IndexOp, Module, Result, Tensor, D};
+use candle_core::{D, DType, Device, IndexOp, Module, Result, Tensor};
 use candle_nn::{Embedding, Linear, RmsNorm, VarBuilder, embedding, linear_no_bias};
 use std::collections::HashMap;
 use std::f32::consts::PI;
@@ -138,8 +138,8 @@ fn calculate_inv_freq(cfg: &RuntimeConfig) -> Vec<f32> {
             ..
         }) => base,
         Some(rope_scaling) => {
-            let low_freq_wavelen = rope_scaling.original_max_position_embeddings as f32
-                / rope_scaling.low_freq_factor;
+            let low_freq_wavelen =
+                rope_scaling.original_max_position_embeddings as f32 / rope_scaling.low_freq_factor;
             let high_freq_wavelen = rope_scaling.original_max_position_embeddings as f32
                 / rope_scaling.high_freq_factor;
             base.into_iter()
@@ -168,8 +168,7 @@ impl Cache {
         let idx_theta = Tensor::arange(0, cfg.max_position_embeddings as u32, device)?
             .to_dtype(DType::F32)?
             .reshape((cfg.max_position_embeddings, 1))?
-            .matmul(&theta.reshape((1, theta.elem_count()))?,
-            )?;
+            .matmul(&theta.reshape((1, theta.elem_count()))?)?;
         let cos = idx_theta.cos()?.to_dtype(dtype)?;
         let sin = idx_theta.sin()?.to_dtype(dtype)?;
         Ok(Self {
@@ -197,13 +196,7 @@ fn build_causal_mask(seq_len: usize, index_pos: usize, device: &Device) -> Resul
         .flat_map(|i| {
             let end = i + index_pos + 1;
             let start = index_pos;
-            (0..seq_len).map(move |j| {
-                if j + start < end {
-                    1f32
-                } else {
-                    0f32
-                }
-            })
+            (0..seq_len).map(move |j| if j + start < end { 1f32 } else { 0f32 })
         })
         .collect();
     Tensor::from_vec(mask, (seq_len, seq_len + index_pos), device)
@@ -233,11 +226,7 @@ struct CausalSelfAttention {
 }
 
 impl CausalSelfAttention {
-    fn apply_rotary_emb(&self,
-        x: &Tensor,
-        index_pos: usize,
-        cache: &Cache,
-    ) -> Result<Tensor> {
+    fn apply_rotary_emb(&self, x: &Tensor, index_pos: usize, cache: &Cache) -> Result<Tensor> {
         let (_b_sz, _, seq_len, _hidden_size) = x.dims4()?;
         let cos = cache.cos.narrow(0, index_pos, seq_len)?;
         let sin = cache.sin.narrow(0, index_pos, seq_len)?;
@@ -309,14 +298,15 @@ impl CausalSelfAttention {
         let att = if seq_len == 1 {
             att
         } else {
-            let mask = cache.mask(seq_len, index_pos, device)?.broadcast_as(att.shape())?;
-            masked_fill(&att, &mask, f32::NEG_INFINITY,
-            )?
+            let mask = cache
+                .mask(seq_len, index_pos, device)?
+                .broadcast_as(att.shape())?;
+            masked_fill(&att, &mask, f32::NEG_INFINITY)?
         };
 
-        let att = candle_nn::ops::softmax_last_dim(&att,
-        )?;
-        let y = att.matmul(&v.contiguous()?)?
+        let att = candle_nn::ops::softmax_last_dim(&att)?;
+        let y = att
+            .matmul(&v.contiguous()?)?
             .to_dtype(in_dtype)?
             .transpose(1, 2)?
             .reshape(&[b_sz, seq_len, hidden_size])?;
@@ -406,7 +396,8 @@ impl Block {
     fn load(vb: VarBuilder, cfg: &RuntimeConfig) -> Result<Self> {
         let attn = CausalSelfAttention::load(vb.pp("self_attn"), cfg)?;
         let mlp = Mlp::load(vb.pp("mlp"), cfg)?;
-        let rms_1 = candle_nn::rms_norm(cfg.hidden_size, cfg.rms_norm_eps, vb.pp("input_layernorm"))?;
+        let rms_1 =
+            candle_nn::rms_norm(cfg.hidden_size, cfg.rms_norm_eps, vb.pp("input_layernorm"))?;
         let rms_2 = candle_nn::rms_norm(
             cfg.hidden_size,
             cfg.rms_norm_eps,
@@ -476,9 +467,9 @@ impl Llama {
     pub(crate) fn get_kv_cache(&self) -> Result<KVCache> {
         let mut out = Vec::with_capacity(self.cache.kvs.len());
         for (i, kv) in self.cache.kvs.iter().enumerate() {
-            let (k, v) = kv
-                .as_ref()
-                .ok_or_else(|| candle_core::Error::Msg(format!("missing KV cache for layer {i}")))?;
+            let (k, v) = kv.as_ref().ok_or_else(|| {
+                candle_core::Error::Msg(format!("missing KV cache for layer {i}"))
+            })?;
             out.push((k.clone(), v.clone()));
         }
         Ok(out)

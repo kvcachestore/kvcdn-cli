@@ -91,7 +91,9 @@ fn load_system_sans_font() -> Result<&'static [u8]> {
         .context("missing source for selected font")?;
     let bytes: Vec<u8> = match source {
         fontdb::Source::Binary(data) => data.as_ref().as_ref().to_vec(),
-        fontdb::Source::File(path) => fs::read(&path).with_context(|| format!("reading {path:?}"))?,
+        fontdb::Source::File(path) => {
+            fs::read(&path).with_context(|| format!("reading {path:?}"))?
+        }
         fontdb::Source::SharedFile(_path, data) => data.as_ref().as_ref().to_vec(),
     };
 
@@ -189,9 +191,7 @@ pub fn run_with_paths(
         .y_desc("amortized per-call cost (s)")
         .draw()?;
 
-    let palette = [
-        &RED, &BLUE, &GREEN, &MAGENTA, &CYAN, &BLACK, &YELLOW,
-    ];
+    let palette = [&RED, &BLUE, &GREEN, &MAGENTA, &CYAN, &BLACK, &YELLOW];
 
     println!(
         "{:>8}  {:>13}  {:>11}  {:>7}  {:>13}",
@@ -224,7 +224,10 @@ pub fn run_with_paths(
             vec![(1, cp_long), (MAX_N, cp_long)],
             BLACK.mix(0.5),
         )))?
-        .label(format!("from-scratch ({} tok)", rows.last().unwrap().tokens))
+        .label(format!(
+            "from-scratch ({} tok)",
+            rows.last().unwrap().tokens
+        ))
         .legend(|(x, y)| PathElement::new(vec![(x, y), (x + 20, y)], BLACK.mix(0.5)));
 
     chart

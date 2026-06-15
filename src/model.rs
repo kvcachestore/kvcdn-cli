@@ -50,8 +50,7 @@ pub fn load_model_on(
     let tokenizer = Tokenizer::from_file(tokenizer_file).map_err(|e| anyhow::anyhow!(e))?;
 
     let config_file = repo.get("config.json")?;
-    let raw: RawConfig = serde_json::from_slice(&std::fs::read(&config_file)?
-    )?;
+    let raw: RawConfig = serde_json::from_slice(&std::fs::read(&config_file)?)?;
 
     let architecture = raw
         .architectures
@@ -81,8 +80,7 @@ pub fn load_model_on(
     let vb = unsafe { VarBuilder::from_mmaped_safetensors(&paths, dtype, &device)? };
 
     let model: Box<dyn CausalLM> = match crate::models::registry::dispatch(architecture) {
-        Some(loader) => loader(&config_file, vb, &device,
-        )?,
+        Some(loader) => loader(&config_file, vb, &device)?,
         None => anyhow::bail!(crate::models::registry::unsupported_message(architecture)),
     };
 
@@ -98,9 +96,6 @@ pub fn parse_device(s: &str) -> anyhow::Result<Device> {
         "cpu" => Ok(Device::Cpu),
         "cuda" | "gpu" => Ok(Device::new_cuda(0)?),
         "metal" => Ok(Device::new_metal(0)?),
-        _ => anyhow::bail!(
-            "unsupported device '{}' (expected cpu, cuda, or metal)",
-            s
-        ),
+        _ => anyhow::bail!("unsupported device '{}' (expected cpu, cuda, or metal)", s),
     }
 }

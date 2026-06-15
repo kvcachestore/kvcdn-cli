@@ -48,27 +48,32 @@ enum Auth {
     Oidc(Tokens),
 }
 
-#[allow(dead_code)]
 pub struct ApiClient {
     cfg: Config,
     auth: Auth,
     key: Key,
     store_dir: PathBuf,
+    client: crate::http::Client,
 }
 
-#[allow(dead_code)]
 impl ApiClient {
     pub fn new(cfg: Config) -> Result<Self> {
         let store_dir = TokenStore::default_dir()?;
         let key = crate::crypto::load_or_create_key()?;
 
-        let auth = if let Some(api_key) = cfg.api_key.clone() {
+        let api_key = if let Some(api_key) = cfg.api_key.clone() {
+            Some(api_key)
+        } else {
+            crate::api_key::load_stored_api_key().ok().flatten()
+        };
+
+        let auth = if let Some(api_key) = api_key {
             Auth::ApiKey(api_key)
         } else {
             let store = TokenStore::new(&store_dir);
             let tokens = store
                 .load(&key)?
-                .ok_or_else(|| anyhow!("not logged in; run `kvcdn login`"))?;
+                .ok_or_else(|| anyhow!("not logged in; run `kvcdn login` or `kvcdn api-key set <key>`"))?;
             Auth::Oidc(tokens)
         };
 
@@ -77,6 +82,7 @@ impl ApiClient {
             auth,
             key,
             store_dir,
+            client: crate::http::Client::default_timeout()?,
         })
     }
 
@@ -94,6 +100,7 @@ impl ApiClient {
             auth: Auth::Oidc(tokens),
             key,
             store_dir: store_dir.to_path_buf(),
+            client: crate::http::Client::default_timeout()?,
         })
     }
 
@@ -106,6 +113,7 @@ impl ApiClient {
             auth: Auth::ApiKey(api_key),
             key,
             store_dir,
+            client: crate::http::Client::default_timeout()?,
         })
     }
 
@@ -125,23 +133,11 @@ impl ApiClient {
     pub fn init_upload(&mut self, meta: &UploadMeta) -> Result<UploadInitResponse> {
         let token = self.bearer_token()?;
         let url = upload_init_url(&self.cfg.api_url)?;
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()?;
-        let resp = client
-            .post(&url)
-            .bearer_auth(&token)
-            .json(meta)
-            .send()
+        let resp = self
+            .client
+            .post_json(&url, &token, meta)
             .with_context(|| format!("POST {url}"))?;
-
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            anyhow::bail!("session expired; run `kvcdn login`");
-        }
-        if !resp.status().is_success() {
-            let text = resp.text().unwrap_or_default();
-            anyhow::bail!("upload init failed: {text}");
-        }
+        let resp = crate::http::Client::require_auth_success(resp, &url)?;
         resp.json().context("parsing upload init response")
     }
 
@@ -153,9 +149,6 @@ impl ApiClient {
     ) -> Result<ConfirmUploadResponse> {
         let token = self.bearer_token()?;
         let url = confirm_upload_url(&self.cfg.api_url, artifact_id)?;
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()?;
 
         #[derive(Serialize)]
         struct Body<'a> {
@@ -183,20 +176,11 @@ impl ApiClient {
             checksum,
         };
 
-        let resp = client
-            .post(&url)
-            .bearer_auth(&token)
-            .json(&body)
-            .send()
+        let resp = self
+            .client
+            .post_json(&url, &token, &body)
             .with_context(|| format!("POST {url}"))?;
-
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            anyhow::bail!("session expired; run `kvcdn login`");
-        }
-        if !resp.status().is_success() {
-            let text = resp.text().unwrap_or_default();
-            anyhow::bail!("confirm upload failed: {text}");
-        }
+        let resp = crate::http::Client::require_auth_success(resp, &url)?;
         resp.json().context("parsing confirm upload response")
     }
 
@@ -224,18 +208,11 @@ impl ApiClient {
         params.insert("client_id", self.cfg.client_id.as_str());
         params.insert("refresh_token", refresh.as_str());
 
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()?;
-        let resp = client
-            .post(&oidc.token_endpoint)
-            .form(&params)
-            .send()
+        let resp = self
+            .client
+            .post_form(&oidc.token_endpoint, &params)
             .context("refresh token request")?;
-        if !resp.status().is_success() {
-            let text = resp.text().unwrap_or_default();
-            anyhow::bail!("token refresh failed: {text}");
-        }
+        let resp = crate::http::Client::require_success(resp, &oidc.token_endpoint)?;
 
         #[derive(serde::Deserialize)]
         struct RefreshResponse {

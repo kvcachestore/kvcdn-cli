@@ -6,8 +6,8 @@ use candle_core::{DType, Tensor};
 
 use crate::cli::BenchmarkArgs;
 use crate::model::{DEFAULT_REVISION, load_model, load_model_on};
-use crate::output::{atomic_write, resolve_output_path};
 use crate::models::ModelConfig;
+use crate::output::{atomic_write, resolve_output_path};
 
 fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: bool) -> Vec<u32> {
     tokenizer
@@ -75,7 +75,11 @@ fn approx_prefill_flops(tokens: usize, cfg: &ModelConfig) -> f64 {
     dense + attn
 }
 
-fn time_full_prefill(bundle: &mut crate::model::ModelBundle, tokens: &[u32], reps: usize) -> Result<f64> {
+fn time_full_prefill(
+    bundle: &mut crate::model::ModelBundle,
+    tokens: &[u32],
+    reps: usize,
+) -> Result<f64> {
     let input = Tensor::new(tokens, &bundle.device)?.unsqueeze(0)?;
     // Warmup.
     bundle.model.clear_kv_cache();
@@ -138,10 +142,7 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
     };
 
     let context_text = if let Some(path) = &args.context_file {
-        Some(
-            fs::read_to_string(path)
-                .with_context(|| format!("reading context file {path:?}"))?,
-        )
+        Some(fs::read_to_string(path).with_context(|| format!("reading context file {path:?}"))?)
     } else {
         None
     };
@@ -193,7 +194,11 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
             kv_attn_s,
             kv_mb: (len as f64) * bytes_per_tok / 1e6,
             prefill_gflops: flops / 1e9,
-            speedup_compute: if kv_attn_s > 0.0 { prefill_s / kv_attn_s } else { 0.0 },
+            speedup_compute: if kv_attn_s > 0.0 {
+                prefill_s / kv_attn_s
+            } else {
+                0.0
+            },
         });
     }
 

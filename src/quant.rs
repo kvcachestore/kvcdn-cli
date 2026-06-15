@@ -38,9 +38,9 @@ pub fn run(args: QuantArgs) -> Result<()> {
     };
 
     let ctx_tokens = if let Some(path) = &args.context_file {
-        encode(&bundle.tokenizer,
-            &fs::read_to_string(path)
-                .with_context(|| format!("reading context file {path:?}"))?,
+        encode(
+            &bundle.tokenizer,
+            &fs::read_to_string(path).with_context(|| format!("reading context file {path:?}"))?,
             true,
         )
     } else {

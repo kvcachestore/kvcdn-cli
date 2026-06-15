@@ -22,8 +22,7 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     let mut bundle = load_model(&args.model, DEFAULT_REVISION, DType::F16)?;
 
     let context = if let Some(path) = &args.context_file {
-        fs::read_to_string(path)
-            .with_context(|| format!("reading context file {path:?}"))?
+        fs::read_to_string(path).with_context(|| format!("reading context file {path:?}"))?
     } else {
         ("Retrieval-augmented generation reuses documents across many ".to_string()
             + "queries. Prefilling the same long document repeatedly wastes "

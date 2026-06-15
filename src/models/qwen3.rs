@@ -383,9 +383,7 @@ impl Model {
             .iter()
             .map(|l| {
                 l.self_attn.get_kv_cache().ok_or_else(|| {
-                    candle_core::Error::Msg(
-                        "get_kv_cache called before any forward pass".into(),
-                    )
+                    candle_core::Error::Msg("get_kv_cache called before any forward pass".into())
                 })
             })
             .collect::<Result<Vec<_>>>()
