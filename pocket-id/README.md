@@ -6,7 +6,7 @@ Private, branded Pocket ID deployment reachable only through a Cloudflare tunnel
 
 - `fly.toml` — the Pocket ID app, no public service, only a private `flycast`/internal service.
 - `cloudflared/fly.toml` — the tunnel sidecar that exposes `pocketid.kvcachestore.com` to the internet.
-- `dagger/main.go` — Dagger build module that produces the branded image.
+- `dagger/main.go` — Dagger module that deploys both apps to Fly.io.
 
 ## Required secrets
 
@@ -30,16 +30,24 @@ flyctl secrets set --app kvcachestore-pocket-id-cloudflared TUNNEL_TOKEN=<token>
 ## Deploy
 
 ```bash
-# Create apps and volume
+# Create apps and volume (one-time setup)
 flyctl apps create kvcachestore-pocket-id
 flyctl apps create kvcachestore-pocket-id-cloudflared
 flyctl volumes create pocket_id_data --app kvcachestore-pocket-id --size 1 --region iad
 
-# Deploy
-cd kvcachestore-pocket-id
-flyctl deploy
-cd cloudflared
-flyctl deploy
+# Deploy both apps using Dagger
+export FLY_API_TOKEN="$(flyctl tokens create deploy -a kvcachestore-pocket-id -x 8760h)"
+dagger call -m pocket-id/dagger deploy-all --src=.. --fly-api-token=env:FLY_API_TOKEN
+```
+
+You can also deploy each app independently:
+
+```bash
+# Deploy only the Pocket ID app
+dagger call -m pocket-id/dagger deploy-pocket-id --src=.. --fly-api-token=env:FLY_API_TOKEN
+
+# Deploy only the Cloudflare tunnel sidecar
+dagger call -m pocket-id/dagger deploy-tunnel --src=.. --fly-api-token=env:FLY_API_TOKEN
 ```
 
 ## Branding

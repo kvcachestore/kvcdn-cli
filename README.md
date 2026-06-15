@@ -193,6 +193,23 @@ cargo build --release
 The Dagger pipeline runs lint checks, tests, then builds and strips an
 x86-64 Linux binary, packaging it as `dist/kvcdn-x86_64-unknown-linux-gnu.tar.gz`.
 
+### Release build
+
+Build and export the release binary locally using the Dagger module:
+
+```bash
+./scripts/build-release.sh
+```
+
+Or invoke Dagger directly:
+
+```bash
+dagger call -m ci/dagger release --src=. export --path=./dist
+```
+
+The packaged artifact is written to:
+`dist/kvcdn-x86_64-unknown-linux-gnu.tar.gz`
+
 ### CI/CD deploy workflow
 
 The repository uses Dagger (not GitHub Actions) for deployments. Run the deploy
