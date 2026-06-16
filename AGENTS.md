@@ -29,44 +29,11 @@ npm run build     # tsc -> dist/
 npm run dev       # tsx src/index.ts
 ```
 
-## Release / deploy
-
-Release binary:
-
-```bash
-./scripts/build-release.sh   # uses Dagger, exports dist/kvcdn-x86_64-unknown-linux-gnu.tar.gz
-```
-
-Backend to Fly.io:
-
-```bash
-# .env must contain FLY_API_TOKEN
-set -a; source .env; set +a
-dagger call -m ci/dagger deploy-backend --src=. --fly-api-token=env:FLY_API_TOKEN
-```
-
-Pocket ID to Fly.io:
-
-```bash
-set -a; source .env; set +a
-dagger call -m pocket-id/dagger deploy-all --src=. --fly-api-token=env:FLY_API_TOKEN
-```
-
-The custom `pocket-id/Dockerfile` layers an entrypoint on the upstream image to seed the live SQLite `app_config.smtpFrom` value on every start.
-
 ## Tool paths
 
 - `flyctl` is installed at `/home/a/.fly/bin/flyctl`, not on the default `PATH`.
 - `dagger` is at `/home/a/.local/bin/dagger`.
 - Load `.env` before passing `env:FLY_API_TOKEN` to Dagger; the variable is not exported by default.
-
-## Local end-to-end stack
-
-```bash
-./scripts/e2e-local.sh
-```
-
-Requires: `kind`, `kubectl`, `docker`, `helm`, `cargo`, `curl`, `jq`, `xmllint`. It builds CLI + backend images, spins up kind with a registry on `localhost:5001`, deploys MinIO and the kvcdn API, then runs a login + upload flow against the mock OIDC provider.
 
 ## Things that are easy to miss
 
