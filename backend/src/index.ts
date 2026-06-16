@@ -4,14 +4,27 @@ import type { FastifyInstance } from "fastify";
 import { artifactsRoutes } from "./routes/artifacts.js";
 import { apiKeyRoutes } from "./routes/api-keys.js";
 import { oidcRoutes, getOidcKeyPair } from "./routes/oidc.js";
+import { S3ArtifactStore } from "./stores/s3-artifact-store.js";
+import type { ArtifactStore } from "./stores/artifact-store.js";
+
+declare module "fastify" {
+  interface FastifyInstance {
+    artifactStore: ArtifactStore;
+  }
+}
 
 function useMockOidc(): boolean {
   return !process.env.KVCDN_ISSUER_URL || process.env.KVCDN_MOCK_OIDC === "true";
 }
 
-export async function build(): Promise<FastifyInstance> {
+export interface BuildOptions {
+  artifactStore?: ArtifactStore;
+}
+
+export async function build(options: BuildOptions = {}): Promise<FastifyInstance> {
   const fastify = Fastify({ logger: true });
 
+  fastify.decorate("artifactStore", options.artifactStore ?? new S3ArtifactStore());
   fastify.get("/health", async () => ({ status: "ok" }));
   fastify.register(artifactsRoutes);
   fastify.register(apiKeyRoutes);
@@ -23,8 +36,8 @@ export async function build(): Promise<FastifyInstance> {
   return fastify;
 }
 
-export async function buildAndInit(): Promise<FastifyInstance> {
-  const app = await build();
+export async function buildAndInit(options: BuildOptions = {}): Promise<FastifyInstance> {
+  const app = await build(options);
   if (useMockOidc()) {
     await getOidcKeyPair();
   }

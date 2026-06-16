@@ -1,49 +1,14 @@
-import { describe, expect, it, beforeAll, afterAll, beforeEach, jest } from "@jest/globals";
+import { describe, expect, it, beforeAll, afterAll, jest } from "@jest/globals";
 import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { deriveApiKey, deriveCustomerId } from "../auth.js";
+import { MemoryArtifactStore } from "../stores/memory-artifact-store.js";
 
-process.env.KVCDN_S3_ENDPOINT = "https://s3.test.example";
-process.env.KVCDN_S3_ACCESS_KEY = "test-key";
-process.env.KVCDN_S3_SECRET_KEY = "test-secret";
-process.env.KVCDN_S3_BUCKET = "test-bucket";
 process.env.KVCDN_CLIENT_ID = "kvcdn-cli";
-
-const storedObjects = new Map<string, Buffer>();
-
-jest.unstable_mockModule("../s3.js", () => {
-  return {
-    __esModule: true,
-    presignedPutUrl: async (key: string, _sizeBytes: number) => `https://s3.test.example/test-bucket/${key}?presigned=true`,
-    presignedGetUrl: async (key: string) => `https://s3.test.example/test-bucket/${key}?download=true`,
-    putObject: async (key: string, body: Buffer | string) => {
-      storedObjects.set(key, Buffer.isBuffer(body) ? body : Buffer.from(body, "utf-8"));
-    },
-    getObject: async (key: string) => {
-      const value = storedObjects.get(key);
-      if (!value) throw new Error(`Object not found: ${key}`);
-      return value;
-    },
-    deleteObject: async (key: string) => {
-      storedObjects.delete(key);
-    },
-    listObjects: async (prefix: string) => {
-      return Array.from(storedObjects.keys())
-        .filter((key) => key.startsWith(prefix))
-        .map((key) => ({ key, lastModified: new Date(), size: storedObjects.get(key)?.length ?? 0 }));
-    },
-    listObjectsPaginated: async (prefix: string, _maxKeys: number, _continuation?: string) => {
-      const objects = Array.from(storedObjects.keys())
-        .filter((key) => key.startsWith(prefix))
-        .map((key) => ({ key, lastModified: new Date(), size: storedObjects.get(key)?.length ?? 0 }));
-      return { objects };
-    },
-  };
-});
 
 async function startTestServer(port = 0): Promise<{ app: FastifyInstance; url: string }> {
   const { buildAndInit } = await import("../index.js");
-  const app = await buildAndInit();
+  const app = await buildAndInit({ artifactStore: new MemoryArtifactStore() });
   await app.listen({ port, host: "127.0.0.1" });
   const address = app.server.address();
   if (address && typeof address === "object" && "port" in address) {
@@ -248,7 +213,11 @@ describe("POST /v1/projects/:project/artifacts", () => {
   });
 
   it("verifies sha256 on upload completion", async () => {
-    const { putObject } = await import("../s3.js");
+    const putObject = async (key: string, body: Buffer | string): Promise<void> => {
+      const store = app?.artifactStore as MemoryArtifactStore | undefined;
+      if (!store) throw new Error("ArtifactStore not available");
+      await store.put(key, body);
+    };
     const token = await getAccessToken();
     const uploadResponse = await fetch(`${baseUrl}/v1/orgs/acme/projects/acme/artifacts`, {
       method: "POST",
@@ -588,19 +557,22 @@ describe("mock OIDC routes", () => {
   it("are not registered when KVCDN_ISSUER_URL is configured", async () => {
     process.env.KVCDN_ISSUER_URL = "https://auth.external.example";
     const { buildAndInit } = await import("../index.js");
-    const app = await buildAndInit();
-    await app.listen({ port: 0, host: "127.0.0.1" });
-    const address = app.server.address();
-    if (!address || typeof address !== "object" || !("port" in address)) {
-      throw new Error("Failed to get server address");
+    let app: FastifyInstance | undefined;
+    try {
+      app = await buildAndInit({ artifactStore: new MemoryArtifactStore() });
+      await app.listen({ port: 0, host: "127.0.0.1" });
+      const address = app.server.address();
+      if (!address || typeof address !== "object" || !("port" in address)) {
+        throw new Error("Failed to get server address");
+      }
+      const baseUrl = `http://127.0.0.1:${address.port}`;
+
+      const response = await fetch(`${baseUrl}/oidc/.well-known/openid-configuration`);
+      expect(response.status).toBe(404);
+    } finally {
+      await app?.close();
+      delete process.env.KVCDN_ISSUER_URL;
     }
-    const baseUrl = `http://127.0.0.1:${address.port}`;
-
-    const response = await fetch(`${baseUrl}/oidc/.well-known/openid-configuration`);
-    expect(response.status).toBe(404);
-
-    await app.close();
-    delete process.env.KVCDN_ISSUER_URL;
   });
 });
 
