@@ -12,6 +12,7 @@ export interface TokenPayload extends Record<string, unknown> {
 export interface VerifiedCustomer {
   tokenPayload: TokenPayload;
   customerId: string;
+  namespace(org: string, project: string): string;
 }
 
 let jwksCache: ReturnType<typeof createRemoteJWKSet> | undefined;
@@ -131,6 +132,10 @@ export function deriveCustomerId(source: string): string {
   return createHash("sha256").update(source).digest("hex").slice(0, 32);
 }
 
+function makeNamespace(customerId: string): (org: string, project: string) => string {
+  return (org: string, project: string) => `artifacts/customers/${customerId}/orgs/${org}/projects/${project}`;
+}
+
 function verifyApiKey(bearer: string): VerifiedCustomer {
   const seed = getApiKeySeed();
   const orgs = getConfiguredOrgs();
@@ -141,7 +146,7 @@ function verifyApiKey(bearer: string): VerifiedCustomer {
     const expected = deriveApiKey(seed, org);
     if (bearer === expected) {
       const customerId = deriveCustomerId(`org:${org}`);
-      return { tokenPayload: { sub: `api-key:${org}` }, customerId };
+      return { tokenPayload: { sub: `api-key:${org}` }, customerId, namespace: makeNamespace(customerId) };
     }
   }
   throw new Error("invalid API key");
@@ -158,5 +163,5 @@ export async function verifyBearer(bearer: string): Promise<VerifiedCustomer> {
     throw new Error("token missing sub claim");
   }
   const customerId = deriveCustomerId(`oidc:${sub}`);
-  return { tokenPayload: payload, customerId };
+  return { tokenPayload: payload, customerId, namespace: makeNamespace(customerId) };
 }

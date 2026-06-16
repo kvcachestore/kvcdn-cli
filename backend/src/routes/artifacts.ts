@@ -28,16 +28,16 @@ interface ArtifactMeta extends ArtifactsBody {
   visibility: "public" | "private";
 }
 
-function artifactPrefix(org: string, customerId: string, project: string, artifactId: string): string {
-  return `artifacts/customers/${customerId}/orgs/${org}/projects/${project}/${artifactId}`;
+function artifactPrefix(namespace: string, artifactId: string): string {
+  return `${namespace}/${artifactId}`;
 }
 
-function metaKey(org: string, customerId: string, project: string, artifactId: string): string {
-  return `${artifactPrefix(org, customerId, project, artifactId)}/.meta.json`;
+function metaKey(namespace: string, artifactId: string): string {
+  return `${artifactPrefix(namespace, artifactId)}/.meta.json`;
 }
 
-function dataKey(org: string, customerId: string, project: string, artifactId: string, name: string): string {
-  return `${artifactPrefix(org, customerId, project, artifactId)}/${name}`;
+function dataKey(namespace: string, artifactId: string, name: string): string {
+  return `${artifactPrefix(namespace, artifactId)}/${name}`;
 }
 
 function publicMetaKey(org: string, project: string, artifactId: string): string {
@@ -84,12 +84,12 @@ async function findPublicArtifact(
   project: string,
   artifactId: string,
   fastify: FastifyInstance
-): Promise<{ customerId: string; meta: ArtifactMeta } | undefined> {
+): Promise<{ namespace: string; meta: ArtifactMeta } | undefined> {
   try {
     const raw = await fastify.artifactStore.get(publicMetaKey(org, project, artifactId));
     const meta = JSON.parse(raw.toString("utf-8")) as ArtifactMeta;
     if (meta.visibility === "public" && meta.artifact_id === artifactId) {
-      return { customerId: meta.customer_id, meta };
+      return { namespace: `artifacts/customers/${meta.customer_id}/orgs/${org}/projects/${project}`, meta };
     }
   } catch {
     // No public pointer found.
@@ -115,16 +115,16 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     }
 
     const { org, project } = request.params;
-    const customerId = customer.customerId;
+    const ns = customer.namespace(org, project);
     const meta = parseResult.data;
     const artifactId = uuidv4();
-    const dataKeyPath = dataKey(org, customerId, project, artifactId, meta.name);
-    const metaKeyPath = metaKey(org, customerId, project, artifactId);
+    const dataKeyPath = dataKey(ns, artifactId, meta.name);
+    const metaKeyPath = metaKey(ns, artifactId);
     const uploadUrl = await fastify.artifactStore.presignedUploadUrl(dataKeyPath, meta.size_bytes);
 
     const artifactMeta: ArtifactMeta = {
       ...meta,
-      customer_id: customerId,
+      customer_id: customer.customerId,
       artifact_id: artifactId,
       created_at: new Date().toISOString(),
       visibility: meta.visibility ?? "private",
@@ -160,7 +160,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     const limit = Math.min(Math.max(Number(rawLimit) || 100, 1), 1000);
     const continuation = request.query.continuation;
 
-    const prefix = `artifacts/customers/${customer.customerId}/orgs/${org}/projects/${project}/`;
+    const prefix = `${customer.namespace(org, project)}/`;
     const page = await fastify.artifactStore.listPaginated(prefix, limit, continuation);
 
     const artifacts: ArtifactMeta[] = [];
@@ -195,14 +195,16 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: "invalid artifact_id" });
     }
 
+    const ns = customer ? customer.namespace(org, project) : undefined;
+
     // Authenticated owners can fetch their own artifacts (public or private).
-    if (customer) {
-      const metaKeyPath = metaKey(org, customer.customerId, project, artifactId);
+    if (ns) {
+      const metaKeyPath = metaKey(ns, artifactId);
       try {
         const raw = await fastify.artifactStore.get(metaKeyPath);
         const meta = JSON.parse(raw.toString("utf-8")) as ArtifactMeta;
         if (meta.customer_id === customer.customerId) {
-          const dataKeyPath = dataKey(org, customer.customerId, project, artifactId, meta.name);
+          const dataKeyPath = dataKey(ns, artifactId, meta.name);
           const downloadUrl = await fastify.artifactStore.presignedDownloadUrl(dataKeyPath);
           return reply.status(200).send({ artifact_id: artifactId, download_url: downloadUrl });
         }
@@ -218,8 +220,8 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     // Public artifacts may be fetched without authentication.
     const publicArtifact = await findPublicArtifact(org, project, artifactId, fastify);
     if (publicArtifact) {
-      const { customerId, meta } = publicArtifact;
-      const dataKeyPath = dataKey(org, customerId, project, artifactId, meta.name);
+      const { namespace, meta } = publicArtifact;
+      const dataKeyPath = dataKey(namespace, artifactId, meta.name);
       const downloadUrl = await fastify.artifactStore.presignedDownloadUrl(dataKeyPath);
       return reply.status(200).send({ artifact_id: artifactId, download_url: downloadUrl });
     }
@@ -241,7 +243,8 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     if (!isValidArtifactId(artifactId)) {
       return reply.status(400).send({ error: "invalid artifact_id" });
     }
-    const metaKeyPath = metaKey(org, customer.customerId, project, artifactId);
+    const ns = customer.namespace(org, project);
+    const metaKeyPath = metaKey(ns, artifactId);
     let meta: ArtifactMeta | undefined;
     try {
       const raw = await fastify.artifactStore.get(metaKeyPath);
@@ -254,7 +257,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(404).send({ error: "Artifact not found" });
     }
 
-    const prefix = artifactPrefix(org, customer.customerId, project, artifactId);
+    const prefix = artifactPrefix(ns, artifactId);
     const objects = await fastify.artifactStore.list(prefix + "/");
     for (const item of objects) {
       if (item.key) {
@@ -282,7 +285,8 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     if (!isValidArtifactId(artifactId)) {
       return reply.status(400).send({ error: "invalid artifact_id" });
     }
-    const metaKeyPath = metaKey(org, customer.customerId, project, artifactId);
+    const ns = customer.namespace(org, project);
+    const metaKeyPath = metaKey(ns, artifactId);
     let meta: ArtifactMeta;
     try {
       const raw = await fastify.artifactStore.get(metaKeyPath);
@@ -295,7 +299,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(404).send({ error: "Artifact not found" });
     }
 
-    const dataKeyPath = dataKey(org, customer.customerId, project, artifactId, meta.name);
+    const dataKeyPath = dataKey(ns, artifactId, meta.name);
     let data: Buffer;
     try {
       data = await fastify.artifactStore.get(dataKeyPath);
