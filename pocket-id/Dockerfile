@@ -1,4 +1,4 @@
-FROM registry.fly.io/kvcachestore-pocket-id:deployment-01KV725S3ECHJFXAQ4HZHJ8F04
+FROM ghcr.io/pocket-id/pocket-id:latest
 
 USER root
 
