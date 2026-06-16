@@ -7,15 +7,17 @@ pub fn run(args: crate::cli::DeleteArgs) -> Result<()> {
         args.api_url,
         args.issuer_url,
         args.client_id,
-        None,
+        args.org,
+        args.project,
         args.api_key,
     )?;
-    let project = args.project.unwrap_or(cfg.default_project.clone());
+    let org = cfg.default_org.clone();
+    let project = cfg.default_project.clone();
 
     if !args.yes {
         eprintln!(
-            "Delete artifact {} from project {} at {}? [y/N]",
-            args.artifact_id, project, cfg.api_url
+            "Delete artifact {} from project {} (org: {}) at {}? [y/N]",
+            args.artifact_id, project, org, cfg.api_url
         );
         let mut input = String::new();
         std::io::stdin()

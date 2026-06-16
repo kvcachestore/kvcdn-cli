@@ -29,6 +29,7 @@ In short, kvcdn turns the long-context prefill problem into a cache-and-serve pr
 - `kvcdn list` — list remote KV artifacts in a project.
 - `kvcdn download` — download a remote KV artifact by ID.
 - `kvcdn delete` — delete a remote KV artifact by ID.
+- `kvcdn whoami` — show the current user and active org/project.
 
 ## Local-only usage
 
@@ -70,8 +71,11 @@ kvcdn delete <artifact-id> --project acme --yes
    api_url = "https://kvcachestore.fly.dev"
    issuer_url = "https://pocketid.kvcachestore.com"
    client_id = "kvcdn-cli"
+   default_org = "acme"
    default_project = "acme"
    ```
+
+   All hosted commands accept `--org` and `--project` overrides. `default_org` is included for forward compatibility; the current backend routes by `project`, so most users will set both to the same value.
 7. **Authenticate and store an API key.** Run `kvcdn login` for interactive use, or mint an org-scoped API key with the admin endpoint and save it with `kvcdn api-key set <key>`. API keys are derived from `KVCDN_API_KEY_SEED` and scoped to one of the orgs in `KVCDN_API_KEY_ORGS`.
 
 ## Hosted backend configuration

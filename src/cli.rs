@@ -141,6 +141,12 @@ pub struct LoginArgs {
     /// OIDC client ID. Falls back to KVCDN_CLIENT_ID, then config, then default.
     #[arg(long)]
     pub client_id: Option<String>,
+    /// Organization slug to use for this session. Defaults to the configured default org.
+    #[arg(long)]
+    pub org: Option<String>,
+    /// Project slug to use for this session. Defaults to the configured default project.
+    #[arg(long)]
+    pub project: Option<String>,
 }
 
 /// Remove stored OIDC tokens and API key from this machine.
@@ -170,6 +176,12 @@ pub enum ApiKeyCommand {
         /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.
         #[arg(long)]
         api_url: Option<String>,
+        /// Organization slug for the verification context. Defaults to the configured default org.
+        #[arg(long)]
+        org: Option<String>,
+        /// Project slug for the verification context. Defaults to the configured default project.
+        #[arg(long)]
+        project: Option<String>,
     },
     /// Remove the stored API key.
     Clear,
@@ -201,6 +213,9 @@ pub struct UploadArgs {
     /// Artifact visibility: public (fetchable without auth) or private.
     #[arg(long, default_value = "private")]
     pub visibility: String,
+    /// Organization slug to upload under. Defaults to the configured default org.
+    #[arg(long)]
+    pub org: Option<String>,
 }
 
 /// Delete a remote KV artifact from the hosted KVCDN endpoint.
@@ -226,6 +241,9 @@ pub struct DeleteArgs {
     /// Skip the interactive confirmation prompt.
     #[arg(long, short = 'y')]
     pub yes: bool,
+    /// Organization slug the artifact belongs to. Defaults to the configured default org.
+    #[arg(long)]
+    pub org: Option<String>,
 }
 
 /// List remote KV artifacts in a hosted KVCDN project.
@@ -249,6 +267,9 @@ pub struct ListArgs {
     /// Output format: table, json, ids.
     #[arg(long, default_value = "table")]
     pub format: String,
+    /// Organization slug to list. Defaults to the configured default org.
+    #[arg(long)]
+    pub org: Option<String>,
 }
 
 /// Download a remote KV artifact from the hosted KVCDN endpoint.
@@ -274,4 +295,30 @@ pub struct DownloadArgs {
     /// API key for non-interactive downloads. Falls back to KVCDN_API_KEY or the stored key.
     #[arg(long)]
     pub api_key: Option<String>,
+    /// Organization slug the artifact belongs to. Defaults to the configured default org.
+    #[arg(long)]
+    pub org: Option<String>,
+}
+
+/// Show the current authenticated user and active org/project.
+#[derive(Parser)]
+pub struct WhoamiArgs {
+    /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.
+    #[arg(long)]
+    pub api_url: Option<String>,
+    /// OIDC issuer URL. Falls back to KVCDN_ISSUER_URL, then config, then default.
+    #[arg(long)]
+    pub issuer_url: Option<String>,
+    /// OIDC client ID. Falls back to KVCDN_CLIENT_ID, then config, then default.
+    #[arg(long)]
+    pub client_id: Option<String>,
+    /// API key for non-interactive lookup. Falls back to KVCDN_API_KEY or the stored key.
+    #[arg(long)]
+    pub api_key: Option<String>,
+    /// Organization slug to use. Defaults to the configured default org.
+    #[arg(long)]
+    pub org: Option<String>,
+    /// Project slug to use. Defaults to the configured default project.
+    #[arg(long)]
+    pub project: Option<String>,
 }

@@ -6,6 +6,7 @@ use std::path::Path;
 const DEFAULT_API_URL: &str = "https://kvcachestore.fly.dev";
 const DEFAULT_ISSUER_URL: &str = "https://pocketid.kvcachestore.com";
 const DEFAULT_CLIENT_ID: &str = "kvcdn-cli";
+const DEFAULT_ORG: &str = "default";
 const DEFAULT_PROJECT: &str = "default";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -13,6 +14,7 @@ pub struct Config {
     pub api_url: String,
     pub issuer_url: String,
     pub client_id: String,
+    pub default_org: String,
     pub default_project: String,
     pub api_key: Option<String>,
 }
@@ -30,6 +32,7 @@ impl Config {
         cli_api_url: Option<String>,
         cli_issuer_url: Option<String>,
         cli_client_id: Option<String>,
+        cli_default_org: Option<String>,
         cli_default_project: Option<String>,
         cli_api_key: Option<String>,
     ) -> Result<Self> {
@@ -38,6 +41,7 @@ impl Config {
             cli_api_url,
             cli_issuer_url,
             cli_client_id,
+            cli_default_org,
             cli_default_project,
             cli_api_key,
         )
@@ -48,6 +52,7 @@ impl Config {
         cli_api_url: Option<String>,
         cli_issuer_url: Option<String>,
         cli_client_id: Option<String>,
+        cli_default_org: Option<String>,
         cli_default_project: Option<String>,
         cli_api_key: Option<String>,
     ) -> Result<Self> {
@@ -78,6 +83,12 @@ impl Config {
                 env::var("KVCDN_CLIENT_ID").ok(),
                 file_cfg.as_ref().map(|c| c.client_id.clone()),
                 DEFAULT_CLIENT_ID,
+            ),
+            default_org: pick(
+                cli_default_org,
+                env::var("KVCDN_DEFAULT_ORG").ok(),
+                file_cfg.as_ref().map(|c| c.default_org.clone()),
+                DEFAULT_ORG,
             ),
             default_project: pick(
                 cli_default_project,
@@ -200,16 +211,19 @@ mod tests {
             r#"api_url = "https://api.custom.test"
 issuer_url = "https://issuer.custom.test"
 client_id = "custom-client"
+default_org = "custom-org"
 default_project = "custom-project"
 "#,
         )
         .unwrap();
 
         let cfg =
-            Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None).unwrap();
+            Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None, None)
+                .unwrap();
         assert_eq!(cfg.api_url, "https://api.custom.test");
         assert_eq!(cfg.issuer_url, "https://issuer.custom.test");
         assert_eq!(cfg.client_id, "custom-client");
+        assert_eq!(cfg.default_org, "custom-org");
         assert_eq!(cfg.default_project, "custom-project");
         assert_eq!(cfg.api_key, None);
     }
@@ -226,10 +240,12 @@ default_project = "custom-project"
 
         // Config::load tolerates the error and falls back to defaults.
         let cfg =
-            Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None).unwrap();
+            Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None, None)
+                .unwrap();
         assert_eq!(cfg.api_url, DEFAULT_API_URL);
         assert_eq!(cfg.issuer_url, DEFAULT_ISSUER_URL);
         assert_eq!(cfg.client_id, DEFAULT_CLIENT_ID);
+        assert_eq!(cfg.default_org, DEFAULT_ORG);
         assert_eq!(cfg.default_project, DEFAULT_PROJECT);
         assert_eq!(cfg.api_key, None);
     }
@@ -253,9 +269,16 @@ api_key = "kv_file"
             None,
             None,
             None,
+            None,
             Some("kv_cli".to_string()),
         )
         .unwrap();
         assert_eq!(cfg.api_key, Some("kv_cli".to_string()));
+    }
+
+    #[test]
+    fn load_uses_default_org() {
+        let cfg = Config::load_with_config_dir(None, None, None, None, None, None, None).unwrap();
+        assert_eq!(cfg.default_org, DEFAULT_ORG);
     }
 }

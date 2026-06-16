@@ -187,6 +187,30 @@ impl ApiClient {
         Ok(body)
     }
 
+    /// Verify the current API key and return the customer_id returned by the backend.
+    pub fn whoami_customer_id(&mut self) -> Result<String> {
+        use crate::http::Client;
+        let token = self.bearer_token()?;
+        let mut url = url::Url::parse(&self.cfg.api_url)?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow!("cannot modify URL path"))?
+            .push("v1")
+            .push("api-keys")
+            .push("verify");
+        let url = url.to_string();
+        let resp = self
+            .client
+            .post_empty_bearer(&url, &token)
+            .with_context(|| format!("POST {url}"))?;
+        let resp = Client::require_success(resp, &url)?;
+        #[derive(Deserialize)]
+        struct VerifyResponse {
+            customer_id: String,
+        }
+        let body: VerifyResponse = resp.json().context("parsing verify response")?;
+        Ok(body.customer_id)
+    }
+
     fn ensure_fresh_token(&mut self) -> Result<()> {
         let tokens = match &mut self.auth {
             Auth::Oidc(tokens) => tokens,
@@ -341,6 +365,7 @@ mod tests {
             Some("test-client".to_string()),
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -379,6 +404,7 @@ mod tests {
             Some(base.clone()),
             Some(base.clone()),
             Some("test-client".to_string()),
+            None,
             None,
             Some("kv_test_key_123".to_string()),
         )
@@ -439,6 +465,7 @@ mod tests {
             Some(base.clone()),
             Some(base.clone()),
             Some("test-client".to_string()),
+            None,
             None,
             Some("kv_test_key_123".to_string()),
         )

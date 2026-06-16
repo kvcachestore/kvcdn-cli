@@ -26,6 +26,7 @@ mod quant;
 mod token_store;
 mod upload;
 mod verify;
+mod whoami;
 
 use anyhow::Result;
 use clap::Parser;
@@ -61,6 +62,8 @@ enum Cli {
     Download(cli::DownloadArgs),
     /// Delete a remote KV artifact from KVCDN.
     Delete(cli::DeleteArgs),
+    /// Show the current user and active org/project.
+    Whoami(cli::WhoamiArgs),
 }
 
 fn main() -> Result<()> {
@@ -75,12 +78,18 @@ fn main() -> Result<()> {
         Cli::Logout(args) => logout::run(args),
         Cli::ApiKey(args) => match args.command {
             cli::ApiKeyCommand::Set { key } => api_key::set(key),
-            cli::ApiKeyCommand::Verify { api_key, api_url } => api_key::verify(api_key, api_url),
+            cli::ApiKeyCommand::Verify {
+                api_key,
+                api_url,
+                org,
+                project,
+            } => api_key::verify(api_key, api_url, org, project),
             cli::ApiKeyCommand::Clear => api_key::clear(),
         },
         Cli::Upload(args) => upload::run(args),
         Cli::List(args) => list::run(args),
         Cli::Download(args) => download::run(args),
         Cli::Delete(args) => delete::run(args),
+        Cli::Whoami(args) => whoami::run(args),
     }
 }

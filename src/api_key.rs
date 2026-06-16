@@ -87,11 +87,18 @@ pub fn set(api_key: String) -> Result<()> {
     Ok(())
 }
 
-pub fn verify(api_key: Option<String>, api_url: Option<String>) -> Result<()> {
+pub fn verify(
+    api_key: Option<String>,
+    api_url: Option<String>,
+    org: Option<String>,
+    project: Option<String>,
+) -> Result<()> {
     let key = api_key.or_else(|| load_stored_api_key().ok().flatten());
     let key = key.context("no API key provided; run `kvcdn api-key set <key>`")?;
 
-    let cfg = Config::load(api_url, None, None, None, Some(key.clone()))?;
+    let cfg = Config::load(api_url, None, None, org, project, Some(key.clone()))?;
+    let org = cfg.default_org.clone();
+    let project = cfg.default_project.clone();
     let url = verify_url(&cfg.api_url)?;
 
     let client = crate::http::Client::default_timeout()?;
@@ -110,7 +117,10 @@ pub fn verify(api_key: Option<String>, api_url: Option<String>) -> Result<()> {
         customer_id: String,
     }
     let body: VerifyResponse = resp.json().context("parsing verify response")?;
-    println!("API key valid (customer_id: {})", body.customer_id);
+    println!(
+        "API key valid (customer_id: {}, org: {}, project: {})",
+        body.customer_id, org, project
+    );
     Ok(())
 }
 

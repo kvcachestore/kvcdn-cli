@@ -7,10 +7,12 @@ pub fn run(args: crate::cli::ListArgs) -> Result<()> {
         args.api_url,
         args.issuer_url,
         args.client_id,
-        None,
+        args.org,
+        args.project,
         args.api_key,
     )?;
-    let project = args.project.unwrap_or(cfg.default_project.clone());
+    let org = cfg.default_org.clone();
+    let project = cfg.default_project.clone();
 
     let mut client = ApiClient::new(cfg)?;
     let artifacts = client
@@ -27,6 +29,7 @@ pub fn run(args: crate::cli::ListArgs) -> Result<()> {
             }
         }
         _ => {
+            println!("Artifacts for org: {}, project: {}", org, project);
             if artifacts.is_empty() {
                 println!("No artifacts in project {}.", project);
                 return Ok(());

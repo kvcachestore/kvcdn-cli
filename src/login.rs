@@ -10,7 +10,14 @@ use anyhow::{Context, Result};
 use std::process::Command;
 
 pub fn run(args: crate::cli::LoginArgs) -> Result<()> {
-    let cfg = Config::load(args.api_url, args.issuer_url, args.client_id, None, None)?;
+    let cfg = Config::load(
+        args.api_url,
+        args.issuer_url,
+        args.client_id,
+        args.org,
+        args.project,
+        None,
+    )?;
     let oidc = discover(&cfg.issuer_url).context("OIDC discovery failed")?;
 
     let tokens = if oidc.supports_device_code() {

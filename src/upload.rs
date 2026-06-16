@@ -12,10 +12,12 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         args.api_url,
         args.issuer_url,
         args.client_id,
-        None,
+        args.org,
+        args.project,
         args.api_key,
     )?;
-    let project = args.project.unwrap_or(cfg.default_project.clone());
+    let org = cfg.default_org.clone();
+    let project = cfg.default_project.clone();
     let path = &args.path;
 
     // Read artifact metadata, then hash and upload the file using a single handle.
@@ -59,7 +61,10 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let init = client
         .init_upload(&project, &meta)
         .context("failed to initiate upload")?;
-    println!("uploading to {}", init.upload_url);
+    println!(
+        "uploading to {} (org: {}, project: {})",
+        init.upload_url, org, project
+    );
 
     file.rewind()
         .with_context(|| format!("failed to rewind {path}"))?;

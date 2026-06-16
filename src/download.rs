@@ -10,10 +10,12 @@ pub fn run(args: crate::cli::DownloadArgs) -> Result<()> {
         args.api_url,
         args.issuer_url,
         args.client_id,
-        None,
+        args.org,
+        args.project,
         args.api_key,
     )?;
-    let project = args.project.unwrap_or(cfg.default_project.clone());
+    let org = cfg.default_org.clone();
+    let project = cfg.default_project.clone();
 
     let mut client = ApiClient::new(cfg)?;
     let init = client
@@ -29,8 +31,8 @@ pub fn run(args: crate::cli::DownloadArgs) -> Result<()> {
     let output_path = args.output.unwrap_or_else(|| args.artifact_id.clone());
 
     println!(
-        "downloading {} from {}",
-        args.artifact_id, init.download_url
+        "downloading {} from {} (org: {}, project: {})",
+        args.artifact_id, init.download_url, org, project
     );
 
     let http = reqwest::blocking::Client::builder()
