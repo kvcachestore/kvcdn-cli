@@ -16,7 +16,7 @@ pub fn run(args: crate::cli::ListArgs) -> Result<()> {
 
     let mut client = ApiClient::new(cfg)?;
     let artifacts = client
-        .list_artifacts(&project)
+        .list_artifacts(&org, &project)
         .context("failed to list artifacts")?;
 
     match args.format.as_str() {
@@ -34,15 +34,38 @@ pub fn run(args: crate::cli::ListArgs) -> Result<()> {
                 println!("No artifacts in project {}.", project);
                 return Ok(());
             }
-            println!("{:<36} {:<8} {:>12} NAME", "ARTIFACT ID", "TOKENS", "SIZE");
-            for artifact in artifacts {
+            if args.long {
                 println!(
-                    "{:<36} {:<8} {:>12} {}",
-                    artifact.artifact_id,
-                    artifact.num_tokens,
-                    format_size(artifact.size_bytes),
-                    artifact.name
+                    "{:<36} {:<8} {:>12} {:<8} {:<10} {:<64} NAME",
+                    "ARTIFACT ID", "TOKENS", "SIZE", "DTYPE", "CREATED", "SHA256"
                 );
+                for artifact in artifacts {
+                    println!(
+                        "{:<36} {:<8} {:>12} {:<8} {:<10} {:<64} {}",
+                        artifact.artifact_id,
+                        artifact.num_tokens,
+                        format_size(artifact.size_bytes),
+                        artifact.dtype,
+                        artifact
+                            .created_at
+                            .split('T')
+                            .next()
+                            .unwrap_or(&artifact.created_at),
+                        artifact.sha256,
+                        artifact.name
+                    );
+                }
+            } else {
+                println!("{:<36} {:<8} {:>12} NAME", "ARTIFACT ID", "TOKENS", "SIZE");
+                for artifact in artifacts {
+                    println!(
+                        "{:<36} {:<8} {:>12} {}",
+                        artifact.artifact_id,
+                        artifact.num_tokens,
+                        format_size(artifact.size_bytes),
+                        artifact.name
+                    );
+                }
             }
         }
     }

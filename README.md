@@ -182,10 +182,10 @@ Currently supported architectures:
 - `MistralForCausalLM` / `MixtralForCausalLM`
 - `YiForCausalLM`
 - `Qwen3ForCausalLM`
+- `GemmaForCausalLM` (and Gemma 2 fine-tunes)
 
 Known unsupported families (open an issue on GitHub to request them):
 
-- Gemma / Gemma 2
 - GLM / ChatGLM
 - Kimi / Moonshot / Moonlight
 - Mamba / RWKV / state-space models

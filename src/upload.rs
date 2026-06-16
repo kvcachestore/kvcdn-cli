@@ -55,11 +55,12 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         num_tokens: artifact.num_tokens,
         num_layers: artifact.num_layers,
         quantized: artifact.quantized,
+        visibility: args.visibility.clone(),
     };
 
     let mut client = ApiClient::new(cfg)?;
     let init = client
-        .init_upload(&project, &meta)
+        .init_upload(&org, &project, &meta)
         .context("failed to initiate upload")?;
     println!(
         "uploading to {} (org: {}, project: {})",
@@ -99,6 +100,10 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     }
 
     pb.finish_with_message("upload complete");
+
+    client
+        .complete_upload(&org, &project, &init.artifact_id)
+        .context("upload completed but server-side verification failed")?;
 
     println!("Uploaded {} as artifact {}", args.path, init.artifact_id);
     Ok(())

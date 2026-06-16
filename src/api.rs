@@ -16,6 +16,7 @@ pub struct UploadMeta {
     pub num_tokens: usize,
     pub num_layers: usize,
     pub quantized: bool,
+    pub visibility: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,9 +138,14 @@ impl ApiClient {
         }
     }
 
-    pub fn init_upload(&mut self, project: &str, meta: &UploadMeta) -> Result<UploadInitResponse> {
+    pub fn init_upload(
+        &mut self,
+        org: &str,
+        project: &str,
+        meta: &UploadMeta,
+    ) -> Result<UploadInitResponse> {
         let token = self.bearer_token()?;
-        let url = upload_init_url(&self.cfg.api_url, project)?;
+        let url = upload_init_url(&self.cfg.api_url, org, project)?;
         let resp = self
             .client
             .post_json(&url, &token, meta)
@@ -148,9 +154,20 @@ impl ApiClient {
         resp.json().context("parsing upload init response")
     }
 
-    pub fn delete_artifact(&mut self, artifact_id: &str, project: &str) -> Result<()> {
+    pub fn complete_upload(&mut self, org: &str, project: &str, artifact_id: &str) -> Result<()> {
         let token = self.bearer_token()?;
-        let url = delete_artifact_url(&self.cfg.api_url, project, artifact_id)?;
+        let url = complete_upload_url(&self.cfg.api_url, org, project, artifact_id)?;
+        let resp = self
+            .client
+            .post_empty_bearer(&url, &token)
+            .with_context(|| format!("POST {url}"))?;
+        crate::http::Client::require_auth_success(resp, &url)?;
+        Ok(())
+    }
+
+    pub fn delete_artifact(&mut self, artifact_id: &str, org: &str, project: &str) -> Result<()> {
+        let token = self.bearer_token()?;
+        let url = delete_artifact_url(&self.cfg.api_url, org, project, artifact_id)?;
         let resp = self
             .client
             .delete_bearer(&url, &token)
@@ -159,9 +176,9 @@ impl ApiClient {
         Ok(())
     }
 
-    pub fn list_artifacts(&mut self, project: &str) -> Result<Vec<ArtifactMeta>> {
+    pub fn list_artifacts(&mut self, org: &str, project: &str) -> Result<Vec<ArtifactMeta>> {
         let token = self.bearer_token()?;
-        let url = list_artifacts_url(&self.cfg.api_url, project)?;
+        let url = list_artifacts_url(&self.cfg.api_url, org, project)?;
         let resp = self
             .client
             .get_bearer(&url, &token)
@@ -174,10 +191,11 @@ impl ApiClient {
     pub fn get_download_url(
         &mut self,
         artifact_id: &str,
+        org: &str,
         project: &str,
     ) -> Result<DownloadInitResponse> {
         let token = self.bearer_token()?;
-        let url = download_artifact_url(&self.cfg.api_url, project, artifact_id)?;
+        let url = download_artifact_url(&self.cfg.api_url, org, project, artifact_id)?;
         let resp = self
             .client
             .get_bearer(&url, &token)
@@ -264,22 +282,31 @@ impl ApiClient {
     }
 }
 
-fn upload_init_url(api_url: &str, project: &str) -> Result<String> {
+fn upload_init_url(api_url: &str, org: &str, project: &str) -> Result<String> {
     let mut url = url::Url::parse(api_url)?;
     url.path_segments_mut()
         .map_err(|_| anyhow!("cannot modify URL path"))?
         .push("v1")
+        .push("orgs")
+        .push(org)
         .push("projects")
         .push(project)
         .push("artifacts");
     Ok(url.to_string())
 }
 
-fn delete_artifact_url(api_url: &str, project: &str, artifact_id: &str) -> Result<String> {
+fn delete_artifact_url(
+    api_url: &str,
+    org: &str,
+    project: &str,
+    artifact_id: &str,
+) -> Result<String> {
     let mut url = url::Url::parse(api_url)?;
     url.path_segments_mut()
         .map_err(|_| anyhow!("cannot modify URL path"))?
         .push("v1")
+        .push("orgs")
+        .push(org)
         .push("projects")
         .push(project)
         .push("artifacts")
@@ -287,27 +314,56 @@ fn delete_artifact_url(api_url: &str, project: &str, artifact_id: &str) -> Resul
     Ok(url.to_string())
 }
 
-fn list_artifacts_url(api_url: &str, project: &str) -> Result<String> {
+fn list_artifacts_url(api_url: &str, org: &str, project: &str) -> Result<String> {
     let mut url = url::Url::parse(api_url)?;
     url.path_segments_mut()
         .map_err(|_| anyhow!("cannot modify URL path"))?
         .push("v1")
+        .push("orgs")
+        .push(org)
         .push("projects")
         .push(project)
         .push("artifacts");
     Ok(url.to_string())
 }
 
-fn download_artifact_url(api_url: &str, project: &str, artifact_id: &str) -> Result<String> {
+fn download_artifact_url(
+    api_url: &str,
+    org: &str,
+    project: &str,
+    artifact_id: &str,
+) -> Result<String> {
     let mut url = url::Url::parse(api_url)?;
     url.path_segments_mut()
         .map_err(|_| anyhow!("cannot modify URL path"))?
         .push("v1")
+        .push("orgs")
+        .push(org)
         .push("projects")
         .push(project)
         .push("artifacts")
         .push(artifact_id)
         .push("download");
+    Ok(url.to_string())
+}
+
+fn complete_upload_url(
+    api_url: &str,
+    org: &str,
+    project: &str,
+    artifact_id: &str,
+) -> Result<String> {
+    let mut url = url::Url::parse(api_url)?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow!("cannot modify URL path"))?
+        .push("v1")
+        .push("orgs")
+        .push(org)
+        .push("projects")
+        .push(project)
+        .push("artifacts")
+        .push(artifact_id)
+        .push("complete");
     Ok(url.to_string())
 }
 
@@ -352,7 +408,7 @@ mod tests {
 
         let body = r#"{"artifact_id":"abc","upload_url":"https://example.com/upload"}"#;
         let _init = server
-            .mock("POST", "/v1/projects/default/artifacts")
+            .mock("POST", "/v1/orgs/default/projects/default/artifacts")
             .match_header("authorization", "Bearer new_token")
             .with_status(201)
             .with_header("content-type", "application/json")
@@ -379,8 +435,9 @@ mod tests {
             num_tokens: 32,
             num_layers: 28,
             quantized: false,
+            visibility: "private".to_string(),
         };
-        let resp = client.init_upload("default", &meta).unwrap();
+        let resp = client.init_upload("default", "default", &meta).unwrap();
 
         assert_eq!(resp.artifact_id, "abc");
         assert_eq!(resp.upload_url, "https://example.com/upload");
@@ -393,7 +450,7 @@ mod tests {
 
         let body = r#"{"artifact_id":"artifact-1","upload_url":"https://example.com/upload"}"#;
         let _init = server
-            .mock("POST", "/v1/projects/default/artifacts")
+            .mock("POST", "/v1/orgs/default/projects/default/artifacts")
             .match_header("authorization", "Bearer kv_test_key_123")
             .with_status(201)
             .with_header("content-type", "application/json")
@@ -420,34 +477,36 @@ mod tests {
             num_tokens: 64,
             num_layers: 28,
             quantized: false,
+            visibility: "private".to_string(),
         };
-        let resp = client.init_upload("default", &meta).unwrap();
+        let resp = client.init_upload("default", "default", &meta).unwrap();
         assert_eq!(resp.artifact_id, "artifact-1");
         assert_eq!(resp.upload_url, "https://example.com/upload");
     }
 
     #[test]
-    fn init_upload_url_uses_v1_projects_artifacts() {
-        let url = upload_init_url("https://api.example.com", "default").unwrap();
-        assert!(url.contains("/v1/projects/default/artifacts"));
+    fn init_upload_url_uses_v1_orgs_projects_artifacts() {
+        let url = upload_init_url("https://api.example.com", "default", "default").unwrap();
+        assert!(url.contains("/v1/orgs/default/projects/default/artifacts"));
     }
 
     #[test]
-    fn delete_artifact_url_uses_v1_projects_artifacts_id() {
-        let url = delete_artifact_url("https://api.example.com", "acme", "abc").unwrap();
-        assert!(url.contains("/v1/projects/acme/artifacts/abc"));
+    fn delete_artifact_url_uses_v1_orgs_projects_artifacts_id() {
+        let url = delete_artifact_url("https://api.example.com", "default", "acme", "abc").unwrap();
+        assert!(url.contains("/v1/orgs/default/projects/acme/artifacts/abc"));
     }
 
     #[test]
-    fn list_artifacts_url_uses_v1_projects_artifacts() {
-        let url = list_artifacts_url("https://api.example.com", "acme").unwrap();
-        assert!(url.contains("/v1/projects/acme/artifacts"));
+    fn list_artifacts_url_uses_v1_orgs_projects_artifacts() {
+        let url = list_artifacts_url("https://api.example.com", "default", "acme").unwrap();
+        assert!(url.contains("/v1/orgs/default/projects/acme/artifacts"));
     }
 
     #[test]
-    fn download_artifact_url_uses_v1_projects_artifacts_id_download() {
-        let url = download_artifact_url("https://api.example.com", "acme", "abc").unwrap();
-        assert!(url.contains("/v1/projects/acme/artifacts/abc/download"));
+    fn download_artifact_url_uses_v1_orgs_projects_artifacts_id_download() {
+        let url =
+            download_artifact_url("https://api.example.com", "default", "acme", "abc").unwrap();
+        assert!(url.contains("/v1/orgs/default/projects/acme/artifacts/abc/download"));
     }
 
     #[test]
@@ -456,7 +515,10 @@ mod tests {
         let base = server.url();
 
         let _delete = server
-            .mock("DELETE", "/v1/projects/acme/artifacts/artifact-1")
+            .mock(
+                "DELETE",
+                "/v1/orgs/default/projects/acme/artifacts/artifact-1",
+            )
             .match_header("authorization", "Bearer kv_test_key_123")
             .with_status(204)
             .create();
@@ -472,6 +534,188 @@ mod tests {
         .unwrap();
 
         let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
-        client.delete_artifact("artifact-1", "acme").unwrap();
+        client
+            .delete_artifact("artifact-1", "default", "acme")
+            .unwrap();
+    }
+
+    #[test]
+    fn api_client_completes_upload() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+
+        let _complete = server
+            .mock(
+                "POST",
+                "/v1/orgs/acme/projects/widgets/artifacts/artifact-2/complete",
+            )
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .with_status(200)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+            None,
+            Some("kv_test_key_123".to_string()),
+        )
+        .unwrap();
+
+        let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
+        client
+            .complete_upload("acme", "widgets", "artifact-2")
+            .unwrap();
+    }
+
+    #[test]
+    fn api_client_lists_artifacts() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+
+        let body = r#"{"artifacts":[{"artifact_id":"a1","name":"first","size_bytes":100,"sha256":"deadbeef","dtype":"F16","storage_dtype":null,"num_tokens":8,"num_layers":2,"quantized":false,"created_at":"2024-01-01T00:00:00Z"}]}"#;
+        let _list = server
+            .mock("GET", "/v1/orgs/acme/projects/widgets/artifacts")
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+            None,
+            Some("kv_test_key_123".to_string()),
+        )
+        .unwrap();
+
+        let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
+        let artifacts = client.list_artifacts("acme", "widgets").unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].artifact_id, "a1");
+        assert_eq!(artifacts[0].name, "first");
+    }
+
+    #[test]
+    fn api_client_gets_download_url() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+
+        let body = r#"{"artifact_id":"a1","download_url":"https://example.com/download"}"#;
+        let _download = server
+            .mock(
+                "GET",
+                "/v1/orgs/acme/projects/widgets/artifacts/a1/download",
+            )
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+            None,
+            Some("kv_test_key_123".to_string()),
+        )
+        .unwrap();
+
+        let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
+        let resp = client.get_download_url("a1", "acme", "widgets").unwrap();
+        assert_eq!(resp.artifact_id, "a1");
+        assert_eq!(resp.download_url, "https://example.com/download");
+    }
+
+    #[test]
+    fn api_client_full_remote_round_trip_with_api_key() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+
+        let _init = server
+            .mock("POST", "/v1/orgs/acme/projects/widgets/artifacts")
+            .match_header("authorization", "Bearer kv_round_trip_key")
+            .with_status(201)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"artifact_id":"rt1","upload_url":"https://example.com/upload"}"#)
+            .create();
+
+        let _complete = server
+            .mock(
+                "POST",
+                "/v1/orgs/acme/projects/widgets/artifacts/rt1/complete",
+            )
+            .match_header("authorization", "Bearer kv_round_trip_key")
+            .with_status(200)
+            .create();
+
+        let _list = server
+            .mock("GET", "/v1/orgs/acme/projects/widgets/artifacts")
+            .match_header("authorization", "Bearer kv_round_trip_key")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"artifacts":[{"artifact_id":"rt1","name":"rt","size_bytes":1,"sha256":"aa","dtype":"F16","storage_dtype":null,"num_tokens":1,"num_layers":1,"quantized":false,"created_at":"2024-01-01T00:00:00Z"}]}"#)
+            .create();
+
+        let _download = server
+            .mock(
+                "GET",
+                "/v1/orgs/acme/projects/widgets/artifacts/rt1/download",
+            )
+            .match_header("authorization", "Bearer kv_round_trip_key")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"artifact_id":"rt1","download_url":"https://example.com/dl"}"#)
+            .create();
+
+        let _delete = server
+            .mock("DELETE", "/v1/orgs/acme/projects/widgets/artifacts/rt1")
+            .match_header("authorization", "Bearer kv_round_trip_key")
+            .with_status(204)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+            None,
+            Some("kv_round_trip_key".to_string()),
+        )
+        .unwrap();
+
+        let mut client = ApiClient::new_with_api_key(cfg, "kv_round_trip_key".to_string()).unwrap();
+
+        let meta = UploadMeta {
+            name: "rt".to_string(),
+            size_bytes: 1,
+            sha256: "aa".to_string(),
+            dtype: "F16".to_string(),
+            storage_dtype: None,
+            num_tokens: 1,
+            num_layers: 1,
+            quantized: false,
+            visibility: "private".to_string(),
+        };
+        let init = client.init_upload("acme", "widgets", &meta).unwrap();
+        assert_eq!(init.artifact_id, "rt1");
+
+        client
+            .complete_upload("acme", "widgets", &init.artifact_id)
+            .unwrap();
+
+        let artifacts = client.list_artifacts("acme", "widgets").unwrap();
+        assert!(artifacts.iter().any(|a| a.artifact_id == "rt1"));
+
+        let download = client.get_download_url("rt1", "acme", "widgets").unwrap();
+        assert_eq!(download.download_url, "https://example.com/dl");
+
+        client.delete_artifact("rt1", "acme", "widgets").unwrap();
     }
 }

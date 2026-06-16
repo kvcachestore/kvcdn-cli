@@ -1,5 +1,5 @@
-import type { FastifyInstance } from "fastify";
-import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { exportJWK, SignJWT } from "jose";
 import type { JWK } from "jose";
 
@@ -11,11 +11,34 @@ export interface OidcKeyPair {
 
 let keyPairPromise: Promise<OidcKeyPair> | undefined;
 
+// In-memory pending device authorizations. In a real provider these live in
+// a database and are shared across processes; for the local mock they only
+// need to last long enough for the e2e test to poll.
+interface PendingDeviceAuth {
+  deviceCode: string;
+  userCode: string;
+  subject: string;
+  createdAt: number;
+  expiresIn: number;
+  interval: number;
+  approved: boolean;
+}
+const pendingDeviceAuths = new Map<string, PendingDeviceAuth>();
+const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+
 export async function getOidcKeyPair(): Promise<OidcKeyPair> {
   if (!keyPairPromise) {
     keyPairPromise = generateKeyPair();
   }
   return keyPairPromise;
+}
+
+function generateUserCode(): string {
+  return randomBytes(4).toString("hex").toUpperCase();
+}
+
+function generateDeviceCode(): string {
+  return "mock-device-code-" + randomBytes(16).toString("hex");
 }
 
 async function generateKeyPair(): Promise<OidcKeyPair> {
@@ -53,6 +76,12 @@ interface TokenBody {
   redirect_uri?: string;
   code_verifier?: string;
   client_id?: string;
+  device_code?: string;
+}
+
+interface DeviceAuthBody {
+  client_id?: string;
+  scope?: string;
 }
 
 export async function oidcRoutes(fastify: FastifyInstance): Promise<void> {
@@ -75,9 +104,14 @@ export async function oidcRoutes(fastify: FastifyInstance): Promise<void> {
       issuer: issuerUrl,
       authorization_endpoint: `${issuerUrl}/auth`,
       token_endpoint: `${issuerUrl}/token`,
+      device_authorization_endpoint: `${issuerUrl}/device/auth`,
       jwks_uri: `${issuerUrl}/keys`,
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code", "refresh_token"],
+      grant_types_supported: [
+        "authorization_code",
+        "refresh_token",
+        DEVICE_CODE_GRANT,
+      ],
       subject_types_supported: ["public"],
       id_token_signing_alg_values_supported: ["RS256"],
       token_endpoint_auth_methods_supported: ["none"],
@@ -100,32 +134,95 @@ export async function oidcRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   fastify.post<{
+    Body: DeviceAuthBody;
+  }>("/device/auth", async (request, reply) => {
+    const userCode = generateUserCode();
+    const deviceCode = generateDeviceCode();
+    const issuerUrl = buildIssuerUrl(request);
+    const verificationUri = `${issuerUrl}/device/activate`;
+    const verificationUriComplete = `${verificationUri}?user_code=${encodeURIComponent(userCode)}`;
+    pendingDeviceAuths.set(deviceCode, {
+      deviceCode,
+      userCode,
+      subject: "kvcdn-user",
+      createdAt: Date.now(),
+      expiresIn: 300,
+      interval: 1,
+      approved: false,
+    });
+    return reply.status(200).send({
+      device_code: deviceCode,
+      user_code: userCode,
+      verification_uri: verificationUri,
+      verification_uri_complete: verificationUriComplete,
+      expires_in: 300,
+      interval: 1,
+    });
+  });
+
+  fastify.get("/device/activate", async (request, reply) => {
+    const { user_code: userCode } = request.query as Record<string, string>;
+    for (const auth of pendingDeviceAuths.values()) {
+      if (auth.userCode === userCode) {
+        auth.approved = true;
+      }
+    }
+    return reply.type("text/html").send(`<html><body><h1>Device login approved</h1><p>You may close this window.</p></body></html>`);
+  });
+
+  fastify.post<{
     Body: TokenBody;
   }>("/token", async (request, reply) => {
-    const { grant_type: grantType, code } = request.body;
-    if (grantType !== "authorization_code") {
-      return reply.status(400).send({ error: "unsupported_grant_type" });
-    }
-    if (!code || !code.startsWith("mock-auth-code-")) {
-      return reply.status(400).send({ error: "invalid_grant" });
-    }
-
+    const { grant_type: grantType, code, device_code: deviceCode } = request.body;
     const issuerUrl = buildIssuerUrl(request);
     const clientId = process.env.KVCDN_CLIENT_ID ?? "kvcdn-cli";
-    // Support deterministic subjects in tests by encoding the subject in the
-    // mock auth code: mock-auth-code-<subject>. Anything else falls back to the
-    // default test user so existing tests keep working.
-    const subject = code && code.startsWith("mock-auth-code-")
-      ? code.slice("mock-auth-code-".length) || "kvcdn-user"
-      : "kvcdn-user";
-    const accessToken = await signAccessToken(issuerUrl, clientId, subject);
 
-    return reply.send({
-      access_token: accessToken,
-      token_type: "Bearer",
-      expires_in: 3600,
-      refresh_token: "mock-refresh-token",
-    });
+    if (grantType === DEVICE_CODE_GRANT) {
+      if (!deviceCode) {
+        return reply.status(400).send({ error: "invalid_request", error_description: "missing device_code" });
+      }
+      const pending = pendingDeviceAuths.get(deviceCode);
+      if (!pending) {
+        return reply.status(400).send({ error: "expired_token" });
+      }
+      if (Date.now() > pending.createdAt + pending.expiresIn * 1000) {
+        pendingDeviceAuths.delete(deviceCode);
+        return reply.status(400).send({ error: "expired_token" });
+      }
+      if (!pending.approved) {
+        return reply.status(400).send({ error: "authorization_pending" });
+      }
+      pendingDeviceAuths.delete(deviceCode);
+      const accessToken = await signAccessToken(issuerUrl, clientId, pending.subject);
+      return reply.send({
+        access_token: accessToken,
+        token_type: "Bearer",
+        expires_in: 3600,
+        refresh_token: "mock-refresh-token",
+      });
+    }
+
+    if (grantType === "authorization_code") {
+      if (!code || !code.startsWith("mock-auth-code-")) {
+        return reply.status(400).send({ error: "invalid_grant" });
+      }
+      // Support deterministic subjects in tests by encoding the subject in the
+      // mock auth code: mock-auth-code-<subject>. Anything else falls back to the
+      // default test user so existing tests keep working.
+      const subject = code.startsWith("mock-auth-code-")
+        ? code.slice("mock-auth-code-".length) || "kvcdn-user"
+        : "kvcdn-user";
+      const accessToken = await signAccessToken(issuerUrl, clientId, subject);
+
+      return reply.send({
+        access_token: accessToken,
+        token_type: "Bearer",
+        expires_in: 3600,
+        refresh_token: "mock-refresh-token",
+      });
+    }
+
+    return reply.status(400).send({ error: "unsupported_grant_type" });
   });
 }
 

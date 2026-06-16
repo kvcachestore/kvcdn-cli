@@ -19,7 +19,7 @@ pub fn run(args: crate::cli::DownloadArgs) -> Result<()> {
 
     let mut client = ApiClient::new(cfg)?;
     let init = client
-        .get_download_url(&args.artifact_id, &project)
+        .get_download_url(&args.artifact_id, &org, &project)
         .context("failed to initiate download")?;
     if init.artifact_id != args.artifact_id {
         anyhow::bail!(
@@ -64,11 +64,8 @@ pub fn run(args: crate::cli::DownloadArgs) -> Result<()> {
         File::create(&output_path).with_context(|| format!("failed to create {output_path}"))?;
     let mut writer = BufWriter::new(file);
 
-    let bytes = resp.bytes().context("failed to read download body")?;
-    writer
-        .write_all(&bytes)
-        .context("failed to write download")?;
-    pb.inc(bytes.len() as u64);
+    let mut reader = pb.wrap_read(resp);
+    std::io::copy(&mut reader, &mut writer).context("failed to stream download to disk")?;
 
     writer.flush().context("failed to flush download")?;
     pb.finish_with_message("download complete");

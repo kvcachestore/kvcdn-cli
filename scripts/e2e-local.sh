@@ -227,12 +227,12 @@ log "uploaded artifact id: ${ARTIFACT_ID}"
 # -----------------------------------------------------------------------------
 log "verifying artifact in MinIO..."
 BUCKET="artifacts"
-# List objects under the projects/default prefix.
-OBJECTS=$(curl -fsS "http://localhost:${MINIO_API_PORT}/${BUCKET}?prefix=projects/default/" \
+# List objects under the default org/project prefix.
+OBJECTS=$(curl -fsS "http://localhost:${MINIO_API_PORT}/${BUCKET}?prefix=artifacts/customers/" \
   -u minioadmin:minioadmin | xmllint --format - 2>/dev/null || true)
 
-if [[ -z "$OBJECTS" ]] || ! echo "$OBJECTS" | grep -q "<Key>projects/default/"; then
-  fail "no artifact found in MinIO bucket ${BUCKET} under projects/default/"
+if [[ -z "$OBJECTS" ]] || ! echo "$OBJECTS" | grep -q "<Key>artifacts/customers/.*/orgs/default/projects/default/"; then
+  fail "no artifact found in MinIO bucket ${BUCKET} under artifacts/customers/*/orgs/default/projects/default/"
 fi
 
 log "verified artifact in MinIO:"
@@ -256,10 +256,12 @@ DOWNLOAD_PATH="${ARTIFACT_DIR}/e2e-downloaded.kv"
 log "running kvcdn download to ${DOWNLOAD_PATH}..."
 "${REPO_ROOT}/target/release/kvcdn" download "$ARTIFACT_ID" --project default --output "$DOWNLOAD_PATH"
 
-if ! cmp -s "$ARTIFACT_PATH" "$DOWNLOAD_PATH"; then
-  fail "downloaded artifact does not match uploaded artifact"
+UPLOAD_SHA=$(sha256sum "$ARTIFACT_PATH" | awk '{ print $1 }')
+DOWNLOAD_SHA=$(sha256sum "$DOWNLOAD_PATH" | awk '{ print $1 }')
+if [[ "$UPLOAD_SHA" != "$DOWNLOAD_SHA" ]]; then
+  fail "downloaded artifact sha256 mismatch: upload=${UPLOAD_SHA} download=${DOWNLOAD_SHA}"
 fi
-log "downloaded artifact matches original"
+log "downloaded artifact sha256 matches original (${UPLOAD_SHA})"
 
 # -----------------------------------------------------------------------------
 # Delete artifact

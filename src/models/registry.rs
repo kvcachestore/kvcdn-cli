@@ -29,6 +29,12 @@ pub(crate) fn dispatch(architecture: &str) -> Option<Loader> {
                 &cfg, vb,
             )?))
         })),
+        "GemmaForCausalLM" | "Gemma2ForCausalLM" => Some(Box::new(|config_path, vb, device| {
+            let cfg = crate::models::gemma::Config::load(config_path)?;
+            Ok(Box::new(crate::models::gemma::ModelForCausalLM::new(
+                &cfg, vb, device,
+            )?))
+        })),
         _ => None,
     }
 }
@@ -40,7 +46,7 @@ fn known_unsupported(architecture: &str) -> Option<&'static str> {
         | "Mamba2ForCausalLM"
         | "RWKVForCausalLM"
         | "RWKV6ForCausalLM" => Some("state-space / non-transformer"),
-        "GemmaForCausalLM" | "Gemma2ForCausalLM" => Some("Gemma"),
+
         "ChatGLMModel" | "ChatGLMForCausalLM" | "GLMForCausalLM" => Some("GLM / ChatGLM"),
         "KimiForCausalLM" | "MoonlightForCausalLM" | "MoonshotForCausalLM" => {
             Some("Kimi / Moonshot")
@@ -79,6 +85,7 @@ pub(crate) fn supported_architectures() -> &'static [&'static str] {
         "MixtralForCausalLM",
         "YiForCausalLM",
         "Qwen3ForCausalLM",
+        "GemmaForCausalLM",
     ]
 }
 
@@ -112,8 +119,6 @@ mod tests {
     #[test]
     fn known_unsupported_families_return_none() {
         let unsupported = [
-            "GemmaForCausalLM",
-            "Gemma2ForCausalLM",
             "ChatGLMModel",
             "ChatGLMForCausalLM",
             "GLMForCausalLM",
@@ -149,9 +154,9 @@ mod tests {
 
     #[test]
     fn unsupported_message_mentions_family_and_github() {
-        let msg = unsupported_message("GemmaForCausalLM");
-        assert!(msg.contains("GemmaForCausalLM"), "{msg}");
-        assert!(msg.contains("Gemma"), "{msg}");
+        let msg = unsupported_message("PhiForCausalLM");
+        assert!(msg.contains("PhiForCausalLM"), "{msg}");
+        assert!(msg.contains("Phi"), "{msg}");
         assert!(msg.contains("make an issue on GitHub"), "{msg}");
         assert!(msg.contains("LlamaForCausalLM"), "{msg}");
     }
@@ -171,6 +176,7 @@ mod tests {
             "MixtralForCausalLM",
             "YiForCausalLM",
             "Qwen3ForCausalLM",
+            "GemmaForCausalLM",
         ];
         assert_eq!(supported_architectures(), &expected[..]);
     }

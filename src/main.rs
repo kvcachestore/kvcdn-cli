@@ -1,3 +1,4 @@
+mod admin;
 mod api;
 mod api_key;
 mod benchmark;
@@ -64,6 +65,8 @@ enum Cli {
     Delete(cli::DeleteArgs),
     /// Show the current user and active org/project.
     Whoami(cli::WhoamiArgs),
+    /// Operator-only administration commands.
+    Admin(cli::AdminArgs),
 }
 
 fn main() -> Result<()> {
@@ -91,5 +94,12 @@ fn main() -> Result<()> {
         Cli::Download(args) => download::run(args),
         Cli::Delete(args) => delete::run(args),
         Cli::Whoami(args) => whoami::run(args),
+        Cli::Admin(args) => match args.command {
+            cli::AdminCommand::MintApiKey {
+                org,
+                api_url,
+                admin_secret,
+            } => admin::mint_api_key(org, api_url, admin_secret),
+        },
     }
 }

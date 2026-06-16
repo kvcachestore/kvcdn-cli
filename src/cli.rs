@@ -267,6 +267,9 @@ pub struct ListArgs {
     /// Output format: table, json, ids.
     #[arg(long, default_value = "table")]
     pub format: String,
+    /// Show extended metadata: created_at, dtype, storage_dtype, sha256.
+    #[arg(long)]
+    pub long: bool,
     /// Organization slug to list. Defaults to the configured default org.
     #[arg(long)]
     pub org: Option<String>,
@@ -321,4 +324,26 @@ pub struct WhoamiArgs {
     /// Project slug to use. Defaults to the configured default project.
     #[arg(long)]
     pub project: Option<String>,
+}
+
+/// Operator-only administration commands.
+#[derive(Parser)]
+pub struct AdminArgs {
+    #[command(subcommand)]
+    pub command: AdminCommand,
+}
+
+#[derive(Parser)]
+pub enum AdminCommand {
+    /// Mint a deterministic API key for an org using the admin secret.
+    MintApiKey {
+        /// Organization slug to mint the key for.
+        org: String,
+        /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.
+        #[arg(long)]
+        api_url: Option<String>,
+        /// Admin secret bearer token. Falls back to KVCDN_ADMIN_SECRET.
+        #[arg(long, env = "KVCDN_ADMIN_SECRET")]
+        admin_secret: Option<String>,
+    },
 }
