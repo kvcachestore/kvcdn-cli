@@ -8,11 +8,14 @@ import { S3ArtifactStore } from "./stores/s3-artifact-store.js";
 import type { ArtifactStore } from "./stores/artifact-store.js";
 import { S3MetadataStore } from "./stores/s3-metadata-store.js";
 import type { MetadataStore } from "./stores/metadata-store.js";
+import { OwnerOrPublicAccessPolicy } from "./stores/access-policy.js";
+import type { AccessPolicy } from "./stores/access-policy.js";
 
 declare module "fastify" {
   interface FastifyInstance {
     artifactStore: ArtifactStore;
     metadataStore: MetadataStore;
+    accessPolicy: AccessPolicy;
   }
 }
 
@@ -23,6 +26,7 @@ function useMockOidc(): boolean {
 export interface BuildOptions {
   artifactStore?: ArtifactStore;
   metadataStore?: MetadataStore;
+  accessPolicy?: AccessPolicy;
 }
 
 export async function build(options: BuildOptions = {}): Promise<FastifyInstance> {
@@ -31,6 +35,7 @@ export async function build(options: BuildOptions = {}): Promise<FastifyInstance
   const artifactStore = options.artifactStore ?? new S3ArtifactStore();
   fastify.decorate("artifactStore", artifactStore);
   fastify.decorate("metadataStore", options.metadataStore ?? new S3MetadataStore(artifactStore));
+  fastify.decorate("accessPolicy", options.accessPolicy ?? new OwnerOrPublicAccessPolicy());
   fastify.get("/health", async () => ({ status: "ok" }));
   fastify.register(artifactsRoutes);
   fastify.register(apiKeyRoutes);

@@ -127,14 +127,15 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: "invalid artifact_id" });
     }
 
-    let meta = customer ? await fastify.metadataStore.get(customer.customerId, org, project, artifactId) : undefined;
+    let meta = customer
+      ? await fastify.metadataStore.get(customer.customerId, org, project, artifactId)
+      : undefined;
 
-    // Public artifacts may be fetched without authentication.
     if (!meta) {
       meta = await fastify.metadataStore.getPublic(org, project, artifactId);
     }
 
-    if (!meta) {
+    if (!meta || !fastify.accessPolicy.canAccess({ customerId: customer?.customerId }, meta)) {
       return reply.status(customer ? 404 : 401).send({ error: customer ? "Artifact not found" : "Unauthorized" });
     }
 
@@ -160,7 +161,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     }
 
     const meta = await fastify.metadataStore.get(customer.customerId, org, project, artifactId);
-    if (!meta || meta.customer_id !== customer.customerId) {
+    if (!meta || !fastify.accessPolicy.canAccess({ customerId: customer.customerId }, meta)) {
       return reply.status(404).send({ error: "Artifact not found" });
     }
 
@@ -196,7 +197,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     }
 
     const meta = await fastify.metadataStore.get(customer.customerId, org, project, artifactId);
-    if (!meta || meta.customer_id !== customer.customerId) {
+    if (!meta || !fastify.accessPolicy.canAccess({ customerId: customer.customerId }, meta)) {
       return reply.status(404).send({ error: "Artifact not found" });
     }
 

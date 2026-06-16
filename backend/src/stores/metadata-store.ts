@@ -26,7 +26,6 @@ export interface MetadataStore {
   list(customerId: string, org: string, project: string, limit: number, continuationToken?: string): Promise<ListMetadataPage>;
   delete(customerId: string, org: string, project: string, artifactId: string): Promise<void>;
 
-  // Public artifacts are looked up without a customer_id.
   getPublic(org: string, project: string, artifactId: string): Promise<ArtifactMetadata | undefined>;
   savePublic(meta: ArtifactMetadata): Promise<void>;
   deletePublic(org: string, project: string, artifactId: string): Promise<void>;
