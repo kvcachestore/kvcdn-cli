@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { v4 as uuidv4 } from "uuid";
-import { verifyBearer, type VerifiedCustomer } from "../auth.js";
+import type { Tenant } from "../stores/tenant-resolver.js";
 import { UploadMetaSchema } from "../types.js";
 
 interface ArtifactsParams {
@@ -30,21 +30,23 @@ function isValidArtifactId(id: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 }
 
-async function requireAuth(request: FastifyRequest): Promise<VerifiedCustomer> {
+async function requireAuth(request: FastifyRequest, fastify: FastifyInstance): Promise<Tenant> {
   const authHeader = request.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     throw new Error("Unauthorized");
   }
-  return verifyBearer(authHeader.slice("Bearer ".length));
+  const identity = await fastify.identityVerifier.verify(authHeader.slice("Bearer ".length));
+  return fastify.tenantResolver.resolve(identity);
 }
 
-async function optionalAuth(request: FastifyRequest): Promise<VerifiedCustomer | undefined> {
+async function optionalAuth(request: FastifyRequest, fastify: FastifyInstance): Promise<Tenant | undefined> {
   const authHeader = request.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return undefined;
   }
   try {
-    return await verifyBearer(authHeader.slice("Bearer ".length));
+    const identity = await fastify.identityVerifier.verify(authHeader.slice("Bearer ".length));
+    return fastify.tenantResolver.resolve(identity);
   } catch {
     return undefined;
   }
@@ -55,9 +57,9 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     Params: ArtifactsParams;
     Body: ArtifactsBody;
   }>("/v1/orgs/:org/projects/:project/artifacts", async (request: FastifyRequest<{ Params: ArtifactsParams; Body: ArtifactsBody }>, reply: FastifyReply) => {
-    let customer: VerifiedCustomer;
+    let tenant: Tenant;
     try {
-      customer = await requireAuth(request);
+      tenant = await requireAuth(request, fastify);
     } catch {
       return reply.status(401).send({ error: "Unauthorized" });
     }
@@ -68,7 +70,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     }
 
     const { org, project } = request.params;
-    const ns = customer.namespace(org, project);
+    const ns = tenant.namespace(org, project);
     const meta = parseResult.data;
     const artifactId = uuidv4();
     const dataKeyPath = dataKey(ns, artifactId, meta.name);
@@ -76,7 +78,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
 
     const artifactMeta = {
       ...meta,
-      customer_id: customer.customerId,
+      customer_id: tenant.customerId,
       org,
       project,
       artifact_id: artifactId,
@@ -98,9 +100,9 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     Params: ArtifactsParams;
     Querystring: { limit?: string; continuation?: string };
   }>("/v1/orgs/:org/projects/:project/artifacts", async (request: FastifyRequest<{ Params: ArtifactsParams; Querystring: { limit?: string; continuation?: string } }>, reply: FastifyReply) => {
-    let customer: VerifiedCustomer;
+    let tenant: Tenant;
     try {
-      customer = await requireAuth(request);
+      tenant = await requireAuth(request, fastify);
     } catch {
       return reply.status(401).send({ error: "Unauthorized" });
     }
@@ -110,7 +112,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     const limit = Math.min(Math.max(Number(rawLimit) || 100, 1), 1000);
     const continuation = request.query.continuation;
 
-    const page = await fastify.metadataStore.list(customer.customerId, org, project, limit, continuation);
+    const page = await fastify.metadataStore.list(tenant.customerId, org, project, limit, continuation);
 
     return reply.status(200).send({
       artifacts: page.artifacts,
@@ -121,22 +123,22 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.get<{
     Params: ArtifactsParams;
   }>("/v1/orgs/:org/projects/:project/artifacts/:artifact_id/download", async (request: FastifyRequest<{ Params: ArtifactsParams }>, reply: FastifyReply) => {
-    const customer = await optionalAuth(request);
+    const tenant = await optionalAuth(request, fastify);
     const { org, project, artifact_id: artifactId } = request.params;
     if (!isValidArtifactId(artifactId)) {
       return reply.status(400).send({ error: "invalid artifact_id" });
     }
 
-    let meta = customer
-      ? await fastify.metadataStore.get(customer.customerId, org, project, artifactId)
+    let meta = tenant
+      ? await fastify.metadataStore.get(tenant.customerId, org, project, artifactId)
       : undefined;
 
     if (!meta) {
       meta = await fastify.metadataStore.getPublic(org, project, artifactId);
     }
 
-    if (!meta || !fastify.accessPolicy.canAccess({ customerId: customer?.customerId }, meta)) {
-      return reply.status(customer ? 404 : 401).send({ error: customer ? "Artifact not found" : "Unauthorized" });
+    if (!meta || !fastify.accessPolicy.canAccess({ customerId: tenant?.customerId }, meta)) {
+      return reply.status(tenant ? 404 : 401).send({ error: tenant ? "Artifact not found" : "Unauthorized" });
     }
 
     const namespace = `artifacts/customers/${meta.customer_id}/orgs/${meta.org}/projects/${meta.project}`;
@@ -148,9 +150,9 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.delete<{
     Params: ArtifactsParams;
   }>("/v1/orgs/:org/projects/:project/artifacts/:artifact_id", async (request: FastifyRequest<{ Params: ArtifactsParams }>, reply: FastifyReply) => {
-    let customer: VerifiedCustomer;
+    let tenant: Tenant;
     try {
-      customer = await requireAuth(request);
+      tenant = await requireAuth(request, fastify);
     } catch {
       return reply.status(401).send({ error: "Unauthorized" });
     }
@@ -160,12 +162,12 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: "invalid artifact_id" });
     }
 
-    const meta = await fastify.metadataStore.get(customer.customerId, org, project, artifactId);
-    if (!meta || !fastify.accessPolicy.canAccess({ customerId: customer.customerId }, meta)) {
+    const meta = await fastify.metadataStore.get(tenant.customerId, org, project, artifactId);
+    if (!meta || !fastify.accessPolicy.canAccess({ customerId: tenant.customerId }, meta)) {
       return reply.status(404).send({ error: "Artifact not found" });
     }
 
-    const prefix = `${customer.namespace(org, project)}/${artifactId}`;
+    const prefix = `${tenant.namespace(org, project)}/${artifactId}`;
     const objects = await fastify.artifactStore.list(prefix + "/");
     for (const item of objects) {
       if (item.key) {
@@ -173,7 +175,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       }
     }
 
-    await fastify.metadataStore.delete(customer.customerId, org, project, artifactId);
+    await fastify.metadataStore.delete(tenant.customerId, org, project, artifactId);
     if (meta.visibility === "public") {
       await fastify.metadataStore.deletePublic(org, project, artifactId);
     }
@@ -184,9 +186,9 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.post<{
     Params: ArtifactsParams;
   }>("/v1/orgs/:org/projects/:project/artifacts/:artifact_id/complete", async (request: FastifyRequest<{ Params: ArtifactsParams }>, reply: FastifyReply) => {
-    let customer: VerifiedCustomer;
+    let tenant: Tenant;
     try {
-      customer = await requireAuth(request);
+      tenant = await requireAuth(request, fastify);
     } catch {
       return reply.status(401).send({ error: "Unauthorized" });
     }
@@ -196,12 +198,12 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: "invalid artifact_id" });
     }
 
-    const meta = await fastify.metadataStore.get(customer.customerId, org, project, artifactId);
-    if (!meta || !fastify.accessPolicy.canAccess({ customerId: customer.customerId }, meta)) {
+    const meta = await fastify.metadataStore.get(tenant.customerId, org, project, artifactId);
+    if (!meta || !fastify.accessPolicy.canAccess({ customerId: tenant.customerId }, meta)) {
       return reply.status(404).send({ error: "Artifact not found" });
     }
 
-    const dataKeyPath = dataKey(customer.namespace(org, project), artifactId, meta.name);
+    const dataKeyPath = dataKey(tenant.namespace(org, project), artifactId, meta.name);
     let data: Buffer;
     try {
       data = await fastify.artifactStore.get(dataKeyPath);

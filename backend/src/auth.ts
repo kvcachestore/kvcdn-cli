@@ -1,4 +1,4 @@
-import { createHash, hkdfSync } from "node:crypto";
+import { hkdfSync } from "node:crypto";
 import { jwtVerify, createRemoteJWKSet } from "jose";
 import { getOidcKeyPair } from "./routes/oidc.js";
 
@@ -9,16 +9,10 @@ export interface TokenPayload extends Record<string, unknown> {
   exp?: number;
 }
 
-export interface VerifiedCustomer {
-  tokenPayload: TokenPayload;
-  customerId: string;
-  namespace(org: string, project: string): string;
-}
-
 let jwksCache: ReturnType<typeof createRemoteJWKSet> | undefined;
 let jwksUrlCache: string | undefined;
 
-function isMockOidc(): boolean {
+export function isMockOidc(): boolean {
   return (
     !process.env.KVCDN_ISSUER_URL ||
     process.env.KVCDN_MOCK_OIDC === "true"
@@ -124,44 +118,4 @@ export function deriveApiKey(seed: string, orgSlug: string): string {
   const info = `kvcdn/api-key/v1/${normalized}`;
   const derived = hkdfSync("sha256", seed, Buffer.alloc(0), info, 32);
   return `kv_${Buffer.from(derived).toString("hex")}`;
-}
-
-// customer_id must be stable across restarts because it forms the S3 prefix and
-// appears in every artifact's metadata.
-export function deriveCustomerId(source: string): string {
-  return createHash("sha256").update(source).digest("hex").slice(0, 32);
-}
-
-function makeNamespace(customerId: string): (org: string, project: string) => string {
-  return (org: string, project: string) => `artifacts/customers/${customerId}/orgs/${org}/projects/${project}`;
-}
-
-function verifyApiKey(bearer: string): VerifiedCustomer {
-  const seed = getApiKeySeed();
-  const orgs = getConfiguredOrgs();
-  if (orgs.length === 0) {
-    throw new Error("KVCDN_API_KEY_ORGS is not configured");
-  }
-  for (const org of orgs) {
-    const expected = deriveApiKey(seed, org);
-    if (bearer === expected) {
-      const customerId = deriveCustomerId(`org:${org}`);
-      return { tokenPayload: { sub: `api-key:${org}` }, customerId, namespace: makeNamespace(customerId) };
-    }
-  }
-  throw new Error("invalid API key");
-}
-
-export async function verifyBearer(bearer: string): Promise<VerifiedCustomer> {
-  if (looksLikeApiKey(bearer)) {
-    return verifyApiKey(bearer);
-  }
-
-  const payload = await verifyToken(bearer);
-  const sub = payload.sub;
-  if (!sub) {
-    throw new Error("token missing sub claim");
-  }
-  const customerId = deriveCustomerId(`oidc:${sub}`);
-  return { tokenPayload: payload, customerId, namespace: makeNamespace(customerId) };
 }

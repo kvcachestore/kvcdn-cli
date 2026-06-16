@@ -1,11 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   deriveApiKey,
-  deriveCustomerId,
   getApiKeySeed,
   getConfiguredOrgs,
-  verifyBearer,
 } from "../auth.js";
+import { deriveCustomerId } from "../stores/tenant-resolver.js";
 
 interface VerifyBody {
   api_key?: string;
@@ -26,8 +25,9 @@ export async function apiKeyRoutes(fastify: FastifyInstance): Promise<void> {
 
     const token = authHeader.slice("Bearer ".length);
     try {
-      const { customerId } = await verifyBearer(token);
-      return reply.status(200).send({ customer_id: customerId });
+      const identity = await fastify.identityVerifier.verify(token);
+      const tenant = fastify.tenantResolver.resolve(identity);
+      return reply.status(200).send({ customer_id: tenant.customerId });
     } catch {
       return reply.status(401).send({ error: "Unauthorized" });
     }

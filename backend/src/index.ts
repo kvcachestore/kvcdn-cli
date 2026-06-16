@@ -10,12 +10,18 @@ import { S3MetadataStore } from "./stores/s3-metadata-store.js";
 import type { MetadataStore } from "./stores/metadata-store.js";
 import { OwnerOrPublicAccessPolicy } from "./stores/access-policy.js";
 import type { AccessPolicy } from "./stores/access-policy.js";
+import { OidcOrApiKeyIdentityVerifier } from "./stores/identity-verifier.js";
+import type { IdentityVerifier } from "./stores/identity-verifier.js";
+import { HashedTenantResolver } from "./stores/tenant-resolver.js";
+import type { TenantResolver } from "./stores/tenant-resolver.js";
 
 declare module "fastify" {
   interface FastifyInstance {
     artifactStore: ArtifactStore;
     metadataStore: MetadataStore;
     accessPolicy: AccessPolicy;
+    identityVerifier: IdentityVerifier;
+    tenantResolver: TenantResolver;
   }
 }
 
@@ -27,6 +33,8 @@ export interface BuildOptions {
   artifactStore?: ArtifactStore;
   metadataStore?: MetadataStore;
   accessPolicy?: AccessPolicy;
+  identityVerifier?: IdentityVerifier;
+  tenantResolver?: TenantResolver;
 }
 
 export async function build(options: BuildOptions = {}): Promise<FastifyInstance> {
@@ -36,6 +44,8 @@ export async function build(options: BuildOptions = {}): Promise<FastifyInstance
   fastify.decorate("artifactStore", artifactStore);
   fastify.decorate("metadataStore", options.metadataStore ?? new S3MetadataStore(artifactStore));
   fastify.decorate("accessPolicy", options.accessPolicy ?? new OwnerOrPublicAccessPolicy());
+  fastify.decorate("identityVerifier", options.identityVerifier ?? new OidcOrApiKeyIdentityVerifier());
+  fastify.decorate("tenantResolver", options.tenantResolver ?? new HashedTenantResolver());
   fastify.get("/health", async () => ({ status: "ok" }));
   fastify.register(artifactsRoutes);
   fastify.register(apiKeyRoutes);
