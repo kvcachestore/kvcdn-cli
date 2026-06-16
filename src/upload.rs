@@ -1,8 +1,8 @@
 use crate::api::{ApiClient, UploadMeta};
 use crate::config::Config;
 use crate::kv_io;
+use crate::transfer::{HttpTransfer, Transfer};
 use anyhow::{Context, Result};
-use indicatif::{ProgressBar, ProgressStyle};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek};
@@ -70,36 +70,9 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     file.rewind()
         .with_context(|| format!("failed to rewind {path}"))?;
 
-    let pb = ProgressBar::new(size_bytes);
-    pb.set_style(
-        ProgressStyle::default_bar()
-            .template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta})")?
-            .progress_chars("#>-"),
-    );
-    let reader = pb.wrap_read(file);
-
-    let http = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .build()?;
-    let resp = match http
-        .put(&init.upload_url)
-        .body(reqwest::blocking::Body::sized(reader, size_bytes))
-        .send()
-    {
-        Ok(r) => r,
-        Err(e) => {
-            pb.abandon_with_message("upload failed");
-            return Err(e).context("failed to upload artifact");
-        }
-    };
-
-    if !resp.status().is_success() {
-        let text = resp.text().unwrap_or_default();
-        pb.abandon_with_message("upload failed");
-        anyhow::bail!("upload failed: {}", text);
-    }
-
-    pb.finish_with_message("upload complete");
+    HttpTransfer::new()
+        .upload(&init.upload_url, Box::new(file), size_bytes)
+        .context("failed to upload artifact")?;
 
     client
         .complete_upload(&org, &project, &init.artifact_id)

@@ -1,10 +1,9 @@
 use crate::config::Config;
-use crate::crypto::Key;
-use crate::token_store::{TokenStore, Tokens};
+use crate::credential_store::{CredentialStore, Credentials, FileCredentialStore};
+use crate::token_store::Tokens;
 use anyhow::{Context, Result, anyhow};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UploadMeta {
@@ -50,90 +49,40 @@ pub struct UploadInitResponse {
     pub upload_url: String,
 }
 
-#[derive(Debug, Clone)]
-enum Auth {
-    ApiKey(String),
-    Oidc(Tokens),
-}
-
 pub struct ApiClient {
     cfg: Config,
-    auth: Auth,
-    key: Key,
-    store_dir: PathBuf,
+    credentials: Box<dyn CredentialStore>,
     client: crate::http::Client,
 }
 
 impl ApiClient {
     pub fn new(cfg: Config) -> Result<Self> {
-        let store_dir = TokenStore::default_dir()?;
-        let key = crate::crypto::load_or_create_key()?;
-
-        let api_key = if let Some(api_key) = cfg.api_key.clone() {
-            Some(api_key)
-        } else {
-            crate::api_key::load_stored_api_key().ok().flatten()
-        };
-
-        let auth = if let Some(api_key) = api_key {
-            Auth::ApiKey(api_key)
-        } else {
-            let store = TokenStore::new(&store_dir);
-            let tokens = store.load(&key)?.ok_or_else(|| {
-                anyhow!("not logged in; run `kvcdn login` or `kvcdn api-key set <key>`")
-            })?;
-            Auth::Oidc(tokens)
-        };
-
-        Ok(Self {
-            cfg,
-            auth,
-            key,
-            store_dir,
-            client: crate::http::Client::default_timeout()?,
-        })
+        let credentials = FileCredentialStore::new(&cfg)?;
+        Self::with_credential_store(cfg, Box::new(credentials))
     }
 
-    #[cfg(test)]
-    pub fn new_with_key_and_store_dir(
+    pub fn with_credential_store(
         cfg: Config,
-        key: Key,
-        store_dir: &std::path::Path,
+        credentials: Box<dyn CredentialStore>,
     ) -> Result<Self> {
-        let tokens = TokenStore::new(store_dir)
-            .load(&key)?
-            .ok_or_else(|| anyhow!("not logged in; run `kvcdn login`"))?;
         Ok(Self {
             cfg,
-            auth: Auth::Oidc(tokens),
-            key,
-            store_dir: store_dir.to_path_buf(),
+            credentials,
             client: crate::http::Client::default_timeout()?,
         })
     }
 
     #[cfg(test)]
-    pub fn new_with_api_key(cfg: Config, api_key: String) -> Result<Self> {
-        let key = crate::crypto::load_or_create_key()?;
-        let store_dir = TokenStore::default_dir()?;
-        Ok(Self {
-            cfg,
-            auth: Auth::ApiKey(api_key),
-            key,
-            store_dir,
-            client: crate::http::Client::default_timeout()?,
-        })
+    pub fn new_testable(cfg: Config, credentials: Box<dyn CredentialStore>) -> Result<Self> {
+        Self::with_credential_store(cfg, credentials)
     }
 
     fn bearer_token(&mut self) -> Result<String> {
-        match &self.auth {
-            Auth::ApiKey(k) => Ok(k.clone()),
-            Auth::Oidc(_) => {
-                self.ensure_fresh_token()?;
-                match &self.auth {
-                    Auth::Oidc(tokens) => Ok(tokens.access_token.clone()),
-                    _ => unreachable!(),
-                }
+        match self.credentials.load()? {
+            Credentials::ApiKey(k) => Ok(k),
+            Credentials::Oidc(tokens) => {
+                let fresh = self.ensure_fresh_token(tokens)?;
+                Ok(fresh.access_token)
             }
         }
     }
@@ -229,18 +178,13 @@ impl ApiClient {
         Ok(body.customer_id)
     }
 
-    fn ensure_fresh_token(&mut self) -> Result<()> {
-        let tokens = match &mut self.auth {
-            Auth::Oidc(tokens) => tokens,
-            Auth::ApiKey(_) => return Ok(()),
-        };
-
+    fn ensure_fresh_token(&mut self, mut tokens: Tokens) -> Result<Tokens> {
         let needs_refresh = tokens
             .expires_at
             .map(|t| Utc::now() + ChronoDuration::seconds(60) >= t)
             .unwrap_or(false);
         if !needs_refresh {
-            return Ok(());
+            return Ok(tokens);
         }
         let refresh = tokens
             .refresh_token
@@ -274,11 +218,8 @@ impl ApiClient {
             .expires_in
             .map(|s| Utc::now() + ChronoDuration::seconds(s as i64));
 
-        let store = TokenStore::new(&self.store_dir);
-        store
-            .save(tokens, &self.key)
-            .context("failed to save refreshed tokens")?;
-        Ok(())
+        self.credentials.save_tokens(&tokens)?;
+        Ok(tokens)
     }
 }
 
@@ -371,21 +312,18 @@ fn complete_upload_url(
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::crypto::random_key;
-    use crate::token_store::{TokenStore, Tokens};
+    use crate::credential_store::StaticCredentialStore;
+    use crate::token_store::Tokens;
     use chrono::{Duration as ChronoDuration, Utc};
 
     #[test]
     fn api_client_refreshes_expired_token_and_initiates_upload() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = random_key();
-        let store = TokenStore::new(dir.path());
         let tokens = Tokens {
             access_token: "old_token".to_string(),
             refresh_token: Some("refresh_token_123".to_string()),
             expires_at: Some(Utc::now() - ChronoDuration::seconds(10)),
         };
-        store.save(&tokens, &key).unwrap();
+        let credentials = StaticCredentialStore::tokens(tokens);
 
         let mut server = mockito::Server::new();
         let base = server.url();
@@ -425,7 +363,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut client = ApiClient::new_with_key_and_store_dir(cfg, key, dir.path()).unwrap();
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
         let meta = UploadMeta {
             name: "test".to_string(),
             size_bytes: 100,
@@ -467,7 +405,8 @@ mod tests {
         )
         .unwrap();
 
-        let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
         let meta = UploadMeta {
             name: "api-key-model".to_string(),
             size_bytes: 200,
@@ -533,7 +472,8 @@ mod tests {
         )
         .unwrap();
 
-        let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
         client
             .delete_artifact("artifact-1", "default", "acme")
             .unwrap();
@@ -563,7 +503,8 @@ mod tests {
         )
         .unwrap();
 
-        let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
         client
             .complete_upload("acme", "widgets", "artifact-2")
             .unwrap();
@@ -593,7 +534,8 @@ mod tests {
         )
         .unwrap();
 
-        let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
         let artifacts = client.list_artifacts("acme", "widgets").unwrap();
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].artifact_id, "a1");
@@ -627,7 +569,8 @@ mod tests {
         )
         .unwrap();
 
-        let mut client = ApiClient::new_with_api_key(cfg, "kv_test_key_123".to_string()).unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
         let resp = client.get_download_url("a1", "acme", "widgets").unwrap();
         assert_eq!(resp.artifact_id, "a1");
         assert_eq!(resp.download_url, "https://example.com/download");
@@ -690,7 +633,8 @@ mod tests {
         )
         .unwrap();
 
-        let mut client = ApiClient::new_with_api_key(cfg, "kv_round_trip_key".to_string()).unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_round_trip_key".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
 
         let meta = UploadMeta {
             name: "rt".to_string(),
