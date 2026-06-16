@@ -32,6 +32,9 @@ pub fn run(args: crate::cli::DeleteArgs) -> Result<()> {
     client
         .delete_artifact(&args.artifact_id, &project)
         .context("failed to delete artifact")?;
-    println!("Deleted artifact {} from project {}.", args.artifact_id, project);
+    println!(
+        "Deleted artifact {} from project {}.",
+        args.artifact_id, project
+    );
     Ok(())
 }

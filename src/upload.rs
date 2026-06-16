@@ -49,6 +49,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         size_bytes,
         sha256: sha256.clone(),
         dtype: artifact.dtype,
+        storage_dtype: artifact.storage_dtype,
         num_tokens: artifact.num_tokens,
         num_layers: artifact.num_layers,
         quantized: artifact.quantized,

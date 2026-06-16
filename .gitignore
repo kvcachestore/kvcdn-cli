@@ -15,6 +15,7 @@ data/*.txt
 arxiv-*.zip
 *.incomplete
 .venv/
+.env
 
 # latex build artifacts
 paper/*.aux

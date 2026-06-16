@@ -12,6 +12,7 @@ pub struct UploadMeta {
     pub size_bytes: u64,
     pub sha256: String,
     pub dtype: String,
+    pub storage_dtype: Option<String>,
     pub num_tokens: usize,
     pub num_layers: usize,
     pub quantized: bool,
@@ -24,6 +25,7 @@ pub struct ArtifactMeta {
     pub size_bytes: u64,
     pub sha256: String,
     pub dtype: String,
+    pub storage_dtype: Option<String>,
     pub num_tokens: usize,
     pub num_layers: usize,
     pub quantized: bool,
@@ -169,7 +171,11 @@ impl ApiClient {
         Ok(body.artifacts)
     }
 
-    pub fn get_download_url(&mut self, artifact_id: &str, project: &str) -> Result<DownloadInitResponse> {
+    pub fn get_download_url(
+        &mut self,
+        artifact_id: &str,
+        project: &str,
+    ) -> Result<DownloadInitResponse> {
         let token = self.bearer_token()?;
         let url = download_artifact_url(&self.cfg.api_url, project, artifact_id)?;
         let resp = self
@@ -344,6 +350,7 @@ mod tests {
             size_bytes: 100,
             sha256: "deadbeef".repeat(8),
             dtype: "F16".to_string(),
+            storage_dtype: Some("F16".to_string()),
             num_tokens: 32,
             num_layers: 28,
             quantized: false,
@@ -383,6 +390,7 @@ mod tests {
             size_bytes: 200,
             sha256: "deadbeef".repeat(8),
             dtype: "F16".to_string(),
+            storage_dtype: Some("F16".to_string()),
             num_tokens: 64,
             num_layers: 28,
             quantized: false,

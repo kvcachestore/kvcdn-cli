@@ -32,7 +32,9 @@ use clap::Parser;
 
 #[derive(Parser)]
 #[command(name = "kvcdn")]
-#[command(about = "KVCDN CLI: generate, verify, quantize, benchmark, and share LLM KV caches")]
+#[command(
+    about = "KVCDN CLI: create, verify, quantize, benchmark, and share LLM KV caches for any model or quant type"
+)]
 #[command(version)]
 enum Cli {
     /// Verify a saved KV cache produces token-exact output.

@@ -8,10 +8,26 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use url::Url;
 
+const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct OidcConfig {
     pub authorization_endpoint: String,
     pub token_endpoint: String,
+    #[serde(default)]
+    pub device_authorization_endpoint: Option<String>,
+    #[serde(default)]
+    pub grant_types_supported: Vec<String>,
+}
+
+impl OidcConfig {
+    pub fn supports_device_code(&self) -> bool {
+        self.device_authorization_endpoint.is_some()
+            && self
+                .grant_types_supported
+                .iter()
+                .any(|g| g == DEVICE_CODE_GRANT)
+    }
 }
 
 pub fn discover(issuer_url: &str) -> Result<OidcConfig> {
@@ -25,6 +41,135 @@ pub fn discover(issuer_url: &str) -> Result<OidcConfig> {
         .with_context(|| format!("fetching OIDC discovery from {url}"))?;
     let resp = crate::http::Client::require_success(resp, &url)?;
     resp.json().context("parsing OIDC discovery document")
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeviceAuthorizationResponse {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    #[serde(default)]
+    pub verification_uri_complete: Option<String>,
+    pub expires_in: u64,
+    #[serde(default = "default_interval")]
+    pub interval: u64,
+}
+
+fn default_interval() -> u64 {
+    5
+}
+
+#[derive(Debug, Deserialize)]
+struct TokenResponse {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_in: Option<u64>,
+}
+
+pub fn initiate_device_auth(
+    cfg: &OidcConfig,
+    client_id: &str,
+) -> Result<DeviceAuthorizationResponse> {
+    let endpoint = cfg
+        .device_authorization_endpoint
+        .as_ref()
+        .context("issuer does not advertise a device authorization endpoint")?;
+
+    let client = crate::http::Client::default_timeout()?;
+    let resp = client
+        .post_form(
+            endpoint,
+            &[("client_id", client_id), ("scope", "openid profile email")]
+                .into_iter()
+                .collect(),
+        )
+        .context("POST to device authorization endpoint")?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp
+            .text()
+            .context("reading device authorization error response")?;
+        anyhow::bail!("device authorization failed ({status}): {body}");
+    }
+
+    resp.json().context("parsing device authorization response")
+}
+
+pub fn poll_device_token(
+    cfg: &OidcConfig,
+    client_id: &str,
+    device_code: &str,
+    interval_secs: u64,
+    expires_in_secs: u64,
+) -> Result<Tokens> {
+    let client = crate::http::Client::default_timeout()?;
+    let params = [
+        ("grant_type", DEVICE_CODE_GRANT),
+        ("device_code", device_code),
+        ("client_id", client_id),
+    ]
+    .into_iter()
+    .collect();
+
+    let started = std::time::Instant::now();
+    let expires = std::time::Duration::from_secs(expires_in_secs);
+    let interval = std::time::Duration::from_secs(interval_secs.max(1));
+
+    loop {
+        std::thread::sleep(interval);
+
+        let resp = client
+            .post_form(&cfg.token_endpoint, &params)
+            .context("POST to token endpoint")?;
+        if resp.status().is_success() {
+            let token_resp: TokenResponse = resp.json().context("parsing token response")?;
+            let expires_at = token_resp
+                .expires_in
+                .map(|s| Utc::now() + ChronoDuration::seconds(s as i64));
+            return Ok(Tokens {
+                access_token: token_resp.access_token,
+                refresh_token: token_resp.refresh_token,
+                expires_at,
+            });
+        }
+
+        let status = resp.status();
+        let body = resp.text().context("reading token error response")?;
+
+        #[derive(Debug, Deserialize)]
+        struct OidcError {
+            error: String,
+            #[serde(default)]
+            error_description: Option<String>,
+        }
+
+        let parsed_err = serde_json::from_str::<OidcError>(&body).ok();
+        let error_code = parsed_err.as_ref().map(|e| e.error.as_str());
+
+        match error_code {
+            Some("authorization_pending") => {
+                if started.elapsed() >= expires {
+                    anyhow::bail!("device login timed out");
+                }
+                continue;
+            }
+            Some("slow_down") => {
+                std::thread::sleep(interval);
+                continue;
+            }
+            Some("expired_token") => anyhow::bail!("device code expired; please retry login"),
+            _ => {
+                let err = parsed_err
+                    .map(|e| {
+                        let desc = e.error_description.as_deref().unwrap_or("no description");
+                        format!("{}: {}", e.error, desc)
+                    })
+                    .unwrap_or(body);
+                anyhow::bail!("token exchange failed ({status}): {err}")
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -127,13 +272,6 @@ pub fn exchange_code(
     })
 }
 
-#[derive(Debug, Deserialize)]
-struct TokenResponse {
-    access_token: String,
-    refresh_token: Option<String>,
-    expires_in: Option<u64>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +303,8 @@ mod tests {
         let cfg = OidcConfig {
             authorization_endpoint: "https://issuer.example.com/authorize".to_string(),
             token_endpoint: "https://issuer.example.com/token".to_string(),
+            device_authorization_endpoint: None,
+            grant_types_supported: Vec::new(),
         };
         let pkce = Pkce::generate();
         let state = random_state();

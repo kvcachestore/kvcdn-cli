@@ -15,6 +15,7 @@ pub struct KVArtifact {
     pub num_layers: usize,
     pub num_tokens: usize,
     pub dtype: String,
+    pub storage_dtype: Option<String>,
     pub nbytes: u64,
     pub quantized: bool,
 }
@@ -64,7 +65,8 @@ pub fn save_kv<P: AsRef<Path>>(cache: &KVCache, path: P, model_name: &str) -> Re
         model_name: model_name.to_string(),
         num_layers,
         num_tokens,
-        dtype,
+        dtype: dtype.clone(),
+        storage_dtype: Some(dtype),
         nbytes,
         quantized: false,
     };
@@ -83,6 +85,7 @@ pub fn save_quantized_kv<P: AsRef<Path>>(
     let num_layers = layers.len();
     let num_tokens = layers[0].1.dim(2)?;
     let dtype = format!("{:?}", target_dtype);
+    let storage_dtype = format!("{:?}", layers[0].1.dtype());
 
     let mut tensors: HashMap<String, Tensor> = HashMap::new();
     for (i, (k_s, k_q, v_s, v_q)) in layers.iter().enumerate() {
@@ -100,6 +103,7 @@ pub fn save_quantized_kv<P: AsRef<Path>>(
         num_layers,
         num_tokens,
         dtype,
+        storage_dtype: Some(storage_dtype),
         nbytes,
         quantized: true,
     };
@@ -175,7 +179,8 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
             model_name: "unknown".to_string(),
             num_layers,
             num_tokens,
-            dtype,
+            dtype: dtype.clone(),
+            storage_dtype: Some(dtype),
             nbytes,
             quantized: false,
         },
@@ -281,6 +286,11 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
     } else {
         first.dtype.clone()
     };
+    let storage_dtype = if quantized {
+        Some(first.dtype.clone())
+    } else {
+        None
+    };
     let nbytes = file.metadata()?.len();
 
     Ok(KVArtifact {
@@ -288,6 +298,7 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
         num_layers,
         num_tokens,
         dtype,
+        storage_dtype,
         nbytes,
         quantized,
     })
@@ -298,6 +309,18 @@ pub fn parse_dtype(s: &str) -> Result<DType> {
         "F16" => Ok(DType::F16),
         "F32" => Ok(DType::F32),
         "BF16" => Ok(DType::BF16),
+        "FP8" | "F8" | "F8E4M3" => Ok(DType::F8E4M3),
+        "FP4" | "F4" => {
+            anyhow::bail!(
+                "{s} is not supported: candle-core 0.10 does not implement to_dtype(F4); implement custom 4-bit quantization to enable it"
+            )
+        }
+        "FP1" => anyhow::bail!(
+            "{s} is not supported: there is no standard 1-bit floating-point dtype; use a custom 1-bit/sign quantization instead"
+        ),
+        "I8" | "U8" | "I4" | "U4" => anyhow::bail!(
+            "{s} is not supported as a dequantization target; current storage is symmetric int8 (U8) and targets must be a float dtype"
+        ),
         other => anyhow::bail!("unsupported target dtype for quantized artifact: {other}"),
     }
 }
@@ -417,5 +440,26 @@ mod tests {
         // Without a sidecar the header only knows the quantized storage dtype.
         assert_eq!(meta.dtype, "U8");
         Ok(())
+    }
+
+    #[test]
+    fn parse_dtype_accepts_float_targets() {
+        assert_eq!(parse_dtype("F16").unwrap(), DType::F16);
+        assert_eq!(parse_dtype("F32").unwrap(), DType::F32);
+        assert_eq!(parse_dtype("BF16").unwrap(), DType::BF16);
+        assert_eq!(parse_dtype("FP8").unwrap(), DType::F8E4M3);
+        assert_eq!(parse_dtype("F8").unwrap(), DType::F8E4M3);
+        assert_eq!(parse_dtype("F8E4M3").unwrap(), DType::F8E4M3);
+    }
+
+    #[test]
+    fn parse_dtype_rejects_unsupported_targets() {
+        for unsupported in ["I8", "U8", "I4", "U4", "FP4", "F4", "FP1"] {
+            let err = parse_dtype(unsupported).unwrap_err().to_string();
+            assert!(
+                err.contains("not supported"),
+                "expected unsupported error for {unsupported}, got: {err}"
+            );
+        }
     }
 }

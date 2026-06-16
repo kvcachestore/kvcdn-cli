@@ -20,14 +20,18 @@ pub fn run(args: crate::cli::DownloadArgs) -> Result<()> {
         .get_download_url(&args.artifact_id, &project)
         .context("failed to initiate download")?;
     if init.artifact_id != args.artifact_id {
-        anyhow::bail!("backend returned unexpected artifact id {}", init.artifact_id);
+        anyhow::bail!(
+            "backend returned unexpected artifact id {}",
+            init.artifact_id
+        );
     }
 
-    let output_path = args
-        .output
-        .unwrap_or_else(|| args.artifact_id.clone());
+    let output_path = args.output.unwrap_or_else(|| args.artifact_id.clone());
 
-    println!("downloading {} from {}", args.artifact_id, init.download_url);
+    println!(
+        "downloading {} from {}",
+        args.artifact_id, init.download_url
+    );
 
     let http = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
@@ -54,12 +58,14 @@ pub fn run(args: crate::cli::DownloadArgs) -> Result<()> {
             .progress_chars("#>-"),
     );
 
-    let file = File::create(&output_path)
-        .with_context(|| format!("failed to create {output_path}"))?;
+    let file =
+        File::create(&output_path).with_context(|| format!("failed to create {output_path}"))?;
     let mut writer = BufWriter::new(file);
 
     let bytes = resp.bytes().context("failed to read download body")?;
-    writer.write_all(&bytes).context("failed to write download")?;
+    writer
+        .write_all(&bytes)
+        .context("failed to write download")?;
     pb.inc(bytes.len() as u64);
 
     writer.flush().context("failed to flush download")?;

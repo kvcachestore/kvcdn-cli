@@ -113,8 +113,8 @@ pub struct QuantArgs {
         default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:"
     )]
     pub question: String,
-    /// Target dequantized dtype: F32, F16, BF16, I8, U8, I4, U4.
-    #[arg(long, default_value = "I8")]
+    /// Target dequantized dtype: F32, F16, BF16, or FP8.
+    #[arg(long, default_value = "F16")]
     pub target_dtype: String,
     /// Device to run on: cpu, cuda, or metal. Auto-selected when omitted.
     #[arg(long, value_parser = crate::model::parse_device)]
@@ -122,9 +122,14 @@ pub struct QuantArgs {
 }
 
 /// Authenticate with the hosted KVCDN service via OIDC.
+///
+/// Uses the OIDC device-code flow when the issuer supports it, falling back
+/// to a local callback-based authorization-code flow otherwise. The device
+/// flow prints a URL and a short user code; open the URL and enter the code
+/// to complete login.
 #[derive(Parser)]
 pub struct LoginArgs {
-    /// Do not open a browser; print the authorization URL instead.
+    /// Do not open a browser; print the URL or device-code instructions.
     #[arg(long)]
     pub no_browser: bool,
     /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.

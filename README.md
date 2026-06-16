@@ -2,6 +2,19 @@
 
 Releasable command-line tool for KV-cache generation, verification, quantization, and hosted sharing for LLMs.
 
+## Why this project exists
+
+Large language models spend most of their inference time on the *prefill* phase: processing every token of a long document before generating the first new token. In retrieval-augmented generation, chat, and agent workflows, the same long context is reused across many queries. Re-computing its KV cache for every request wastes GPU time, increases latency, and raises cost.
+
+kvcdn makes that work reusable. It lets you:
+
+- **Generate** a KV cache from a long document once.
+- **Verify** that loading the cache and continuing from it is token-exact compared to a full prefill.
+- **Quantize** caches to reduce storage and bandwidth without breaking exact continuation.
+- **Share** caches privately or publicly through a hosted KVCDN endpoint, so downstream inference services can skip prefill entirely.
+
+In short, kvcdn turns the long-context prefill problem into a cache-and-serve problem. A practical application is an inference service that lets clients supply a KVCDN artifact reference; the service fetches and loads the prefill cache dynamically, then runs continuation generation against the cached context without repeating the expensive prefill.
+
 ## Commands
 
 - `kvcdn verify` — verify that loading a saved KV cache produces token-exact output.
@@ -45,7 +58,7 @@ kvcdn delete <artifact-id> --project acme --yes
 ## First-time setup
 
 1. **Create the object-store bucket.** Any S3-compatible store works (Cloudflare R2, AWS S3, MinIO, etc.). Note the endpoint URL, access key, secret key, and bucket name.
-2. **Deploy the OIDC provider.** Follow `pocket-id/README.md` to deploy a private Pocket ID instance behind a Cloudflare Tunnel. Register a public/PKCE client for the CLI with callback pattern `http://127.0.0.1:*`.
+2. **Deploy the OIDC provider.** Follow `pocket-id/README.md` to deploy a private Pocket ID instance behind a Cloudflare Tunnel. Register a public client for the CLI with ID `kvcdn-cli`; no redirect URI is required because the CLI uses the OIDC device-code flow.
 3. **Create the Fly.io app.** From `backend/`, run `fly apps create kvcachestore`.
 4. **Set the backend secrets.** Use the `fly secrets set` command shown in [Hosted backend configuration](#hosted-backend-configuration).
 5. **Deploy the backend.** Run the Dagger deploy pipeline locally with a `FLY_API_TOKEN`:
@@ -55,11 +68,11 @@ kvcdn delete <artifact-id> --project acme --yes
 6. **Configure the CLI.** Create `~/.config/kvcdn/config.toml`:
    ```toml
    api_url = "https://kvcachestore.fly.dev"
-   issuer_url = "https://auth.yourdomain.com"
+   issuer_url = "https://pocketid.kvcachestore.com"
    client_id = "kvcdn-cli"
    default_project = "acme"
    ```
-7. **Authenticate and store an API key.** Run `kvcdn login`, then generate an API key in the Pocket ID admin UI and save it with `kvcdn api-key set <key>`.
+7. **Authenticate and store an API key.** Run `kvcdn login` for interactive use, or mint an org-scoped API key with the admin endpoint and save it with `kvcdn api-key set <key>`. API keys are derived from `KVCDN_API_KEY_SEED` and scoped to one of the orgs in `KVCDN_API_KEY_ORGS`.
 
 ## Hosted backend configuration
 
@@ -71,9 +84,14 @@ fly secrets set --app kvcachestore \
   KVCDN_S3_ACCESS_KEY="<r2-access-key-id>" \
   KVCDN_S3_SECRET_KEY="<r2-secret-access-key>" \
   KVCDN_S3_BUCKET="<bucket-name>" \
-  KVCDN_ISSUER_URL="https://auth.yourdomain.com" \
-  KVCDN_CLIENT_ID="kvcdn-cli"
+  KVCDN_ISSUER_URL="https://pocketid.kvcachestore.com" \
+  KVCDN_CLIENT_ID="kvcdn-cli" \
+  KVCDN_API_KEY_SEED="$(openssl rand -hex 32)" \
+  KVCDN_API_KEY_ORGS="acme,contoso" \
+  KVCDN_ADMIN_SECRET="$(openssl rand -hex 32)"
 ```
+
+For this deployment the OIDC provider is exposed at `https://pocketid.kvcachestore.com`. If you deploy Pocket ID under your own domain, replace that value in both the backend secrets and the CLI config.
 
 - `KVCDN_S3_ENDPOINT` — S3-compatible object storage endpoint (Cloudflare R2, AWS S3, MinIO, etc.).
 - `KVCDN_S3_ACCESS_KEY` — access key ID for the bucket.
@@ -81,13 +99,35 @@ fly secrets set --app kvcachestore \
 - `KVCDN_S3_BUCKET` — bucket name where uploaded KV artifacts are stored.
 - `KVCDN_ISSUER_URL` — OIDC issuer URL for the Pocket ID (or other OpenID Connect) provider used to authenticate CLI users.
 - `KVCDN_CLIENT_ID` — OIDC client ID the CLI presents to the issuer. This must match a public/PKCE client registered in your OIDC provider.
+- `KVCDN_API_KEY_SEED` — master secret used to derive organization-scoped API keys with HKDF-SHA256. Generate once with `openssl rand -hex 32` and keep it secret; changing it invalidates all existing API keys.
+- `KVCDN_API_KEY_ORGS` — comma-separated list of allowed organization slugs (e.g. `acme,contoso`). Each slug gets a deterministic API key derived from `KVCDN_API_KEY_SEED`.
+- `KVCDN_ADMIN_SECRET` — bearer token required to call the `/v1/admin/api-keys` minting endpoint. Generate with `openssl rand -hex 32` and use it only when provisioning new org keys.
+
+### API key management
+
+Each configured org slug has a deterministic key. To mint a key for an org, call the operator-only admin endpoint:
+
+```bash
+curl -s -X POST "https://kvcachestore.fly.dev/v1/admin/api-keys" \
+  -H "authorization: Bearer $KVCDN_ADMIN_SECRET" \
+  -H "content-type: application/json" \
+  -d '{"org_slug":"acme"}'
+```
+
+The response contains the derived `api_key` and stable `customer_id`. Save the key locally with:
+
+```bash
+kvcdn api-key set <api_key>
+```
+
+Org-scoped keys only work for their org. An artifact uploaded with one key is stored under `artifacts/customers/{customer_id}/` and cannot be listed, downloaded, or deleted by another org's key or OIDC subject.
 
 ### Required token permissions
 
 | Service | Token / credential | Required permissions |
 | --- | --- | --- |
 | Cloudflare R2 (or S3-compatible store) | `KVCDN_S3_ACCESS_KEY` + `KVCDN_S3_SECRET_KEY` | `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` on the bucket. The backend generates presigned PUT URLs for uploads and reads/deletes objects directly, so listing the bucket is **not** required. |
-| OIDC provider (Pocket ID) | none stored in backend; public key discovery via `/.well-known/openid-configuration` | The backend only needs to fetch the provider's discovery document and JWKS endpoint, so no client secret or admin token is required. The OIDC client must be configured as **public** with **PKCE** enabled and the callback pattern `http://127.0.0.1:*` (any local port). |
+| OIDC provider (Pocket ID) | none stored in backend; public key discovery via `/.well-known/openid-configuration` | The backend only needs to fetch the provider's discovery document and JWKS endpoint, so no client secret or admin token is required. The CLI OIDC client must be configured as **public**; the CLI uses the OIDC device-code flow and does not need a redirect URI. |
 | Fly.io | your `flyctl` auth token | Permission to `fly apps create`, `fly secrets set`, `fly deploy`, and `fly volumes create` in the target organization. The CLI app (`kvcachestore`) only needs the secrets above; the tunnel sidecar uses a separate Cloudflare tunnel token. |
 | Cloudflare Tunnel | `TUNNEL_TOKEN` for the `cloudflared` sidecar | Permission to run the tunnel (`Access:Apps:Edit` or the tunnel-specific service token, depending on how the token was created). The tunnel only needs to ingress `pocketid.<yourdomain>` to the private Pocket ID app; it does not terminate TLS for the API or object store. |
 
@@ -177,6 +217,8 @@ kvcdn quant --context-file context.txt --question "What is the main point?" \
             --target-dtype F32 --verify
 ```
 
+Supported target dtypes: `F32`, `F16`, `BF16`, `FP8` (F8E4M3). `I8`, `U8`, `I4`, `U4`, `FP4`, and `FP1` are not supported because the artifact stores symmetric int8 values (U8) and Candle 0.10 does not implement `to_dtype` for FP4/FP1.
+
 ## Build
 
 ```bash
@@ -241,8 +283,11 @@ The backend is designed around presigned S3 URLs and stateless metadata:
   in the bucket. There is no database to back up.
 - **Retention:** objects live in your bucket until you delete them via `kvcdn delete`.
 - **Concurrent uploads:** each upload is independent; the backend does not throttle.
-- **Authentication:** every API call requires a valid OIDC access token or a
-  `kv_`-prefixed API key generated by the backend operator.
+- **Authentication:** every API call requires a valid OIDC access token or an
+  org-scoped `kv_`-prefixed API key derived from `KVCDN_API_KEY_SEED`.
+- **Artifact isolation:** each artifact is stored under a per-customer prefix in
+  the bucket. One customer cannot list, download, or delete another customer's
+  artifacts, even if they know the artifact ID.
 
 ## License
 

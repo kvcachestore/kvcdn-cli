@@ -104,9 +104,13 @@ pub fn run(args: QuantArgs) -> Result<()> {
         bundle.model.set_kv_cache(orig_cache)?;
         let a = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
-        // Path B: quantized -> dequantized KV cache.
+        // Path B: quantized -> dequantized KV cache. Convert to the model's F16 working dtype.
         let (q_cache, _) = kv_io::load_kv(&output_path, &bundle.device)?;
-        bundle.model.set_kv_cache(q_cache)?;
+        let q_cache_f16: Vec<_> = q_cache
+            .iter()
+            .map(|(k, v)| Ok((k.to_dtype(DType::F16)?, v.to_dtype(DType::F16)?)))
+            .collect::<Result<Vec<_>>>()?;
+        bundle.model.set_kv_cache(q_cache_f16)?;
         let b = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
         let a_text = bundle

@@ -1,8 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { verifyBearer } from "../auth.js";
+import { deriveApiKey, deriveCustomerId, getApiKeySeed, verifyBearer } from "../auth.js";
 
 interface VerifyBody {
   api_key?: string;
+}
+
+interface GenerateBody {
+  org_slug: string;
 }
 
 export async function apiKeyRoutes(fastify: FastifyInstance): Promise<void> {
@@ -16,11 +20,32 @@ export async function apiKeyRoutes(fastify: FastifyInstance): Promise<void> {
 
     const token = authHeader.slice("Bearer ".length);
     try {
-      await verifyBearer(token);
+      const { customerId } = await verifyBearer(token);
+      return reply.status(200).send({ customer_id: customerId });
     } catch {
       return reply.status(401).send({ error: "Unauthorized" });
     }
+  });
 
-    return reply.status(200).send({ customer_id: "kvcdn" });
+  // Operator-only endpoint to mint an API key for an org. In production this
+  // should be behind a secret admin token; for now it requires KVCDN_ADMIN_SECRET.
+  fastify.post<{
+    Body: GenerateBody;
+  }>("/v1/admin/api-keys", async (request: FastifyRequest<{ Body: GenerateBody }>, reply: FastifyReply) => {
+    const adminSecret = process.env.KVCDN_ADMIN_SECRET;
+    const authHeader = request.headers.authorization;
+    if (!adminSecret || !authHeader || authHeader !== `Bearer ${adminSecret}`) {
+      return reply.status(401).send({ error: "Unauthorized" });
+    }
+
+    const orgSlug = request.body.org_slug?.trim();
+    if (!orgSlug) {
+      return reply.status(400).send({ error: "missing org_slug" });
+    }
+
+    const seed = getApiKeySeed();
+    const apiKey = deriveApiKey(seed, orgSlug);
+    const customerId = deriveCustomerId(`org:${orgSlug.toLowerCase()}`);
+    return reply.status(201).send({ api_key: apiKey, customer_id: customerId, org_slug: orgSlug });
   });
 }

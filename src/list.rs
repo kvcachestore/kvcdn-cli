@@ -31,7 +31,7 @@ pub fn run(args: crate::cli::ListArgs) -> Result<()> {
                 println!("No artifacts in project {}.", project);
                 return Ok(());
             }
-            println!("{:<36} {:<8} {:>12} {}", "ARTIFACT ID", "TOKENS", "SIZE", "NAME");
+            println!("{:<36} {:<8} {:>12} NAME", "ARTIFACT ID", "TOKENS", "SIZE");
             for artifact in artifacts {
                 println!(
                     "{:<36} {:<8} {:>12} {}",

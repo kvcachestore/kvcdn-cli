@@ -1,3 +1,4 @@
+import { createHash, hkdfSync } from "node:crypto";
 import { jwtVerify, createRemoteJWKSet } from "jose";
 import { getOidcKeyPair } from "./routes/oidc.js";
 
@@ -6,6 +7,11 @@ export interface TokenPayload extends Record<string, unknown> {
   iss?: string;
   aud?: string | string[];
   exp?: number;
+}
+
+export interface VerifiedCustomer {
+  tokenPayload: TokenPayload;
+  customerId: string;
 }
 
 let jwksCache: ReturnType<typeof createRemoteJWKSet> | undefined;
@@ -86,17 +92,68 @@ function looksLikeApiKey(token: string): boolean {
   return token.startsWith("kv_") && token.length > "kv_".length;
 }
 
-export async function verifyBearer(bearer: string): Promise<TokenPayload> {
+export function getApiKeySeed(): string {
+  const seed = process.env.KVCDN_API_KEY_SEED;
+  if (!seed) {
+    throw new Error("KVCDN_API_KEY_SEED is not configured");
+  }
+  return seed;
+}
+
+export function getConfiguredOrgs(): string[] {
+  const orgs = process.env.KVCDN_API_KEY_ORGS;
+  if (!orgs) return [];
+  return orgs
+    .split(",")
+    .map((o) => o.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+// HKDF-SHA256 is the right primitive here: the secret is the seed; the org
+// slug is the only thing that varies between customers. Argon2id would add
+// latency without extra security because the inputs are high-entropy.
+export function deriveApiKey(seed: string, orgSlug: string): string {
+  const normalized = orgSlug.trim().toLowerCase();
+  if (!normalized) {
+    throw new Error("org slug must be non-empty");
+  }
+  const info = `kvcdn/api-key/v1/${normalized}`;
+  const derived = hkdfSync("sha256", seed, Buffer.alloc(0), info, 32);
+  return `kv_${Buffer.from(derived).toString("hex")}`;
+}
+
+// customer_id must be stable across restarts because it forms the S3 prefix and
+// appears in every artifact's metadata.
+export function deriveCustomerId(source: string): string {
+  return createHash("sha256").update(source).digest("hex").slice(0, 32);
+}
+
+function verifyApiKey(bearer: string): VerifiedCustomer {
+  const seed = getApiKeySeed();
+  const orgs = getConfiguredOrgs();
+  if (orgs.length === 0) {
+    throw new Error("KVCDN_API_KEY_ORGS is not configured");
+  }
+  for (const org of orgs) {
+    const expected = deriveApiKey(seed, org);
+    if (bearer === expected) {
+      const customerId = deriveCustomerId(`org:${org}`);
+      return { tokenPayload: { sub: `api-key:${org}` }, customerId };
+    }
+  }
+  throw new Error("invalid API key");
+}
+
+export async function verifyBearer(bearer: string): Promise<VerifiedCustomer> {
   if (looksLikeApiKey(bearer)) {
-    const configuredKey = process.env.KVCDN_API_KEY;
-    if (!configuredKey) {
-      throw new Error("KVCDN_API_KEY is not configured");
-    }
-    if (bearer !== configuredKey) {
-      throw new Error("invalid API key");
-    }
-    return { sub: "api-key" };
+    return verifyApiKey(bearer);
   }
 
-  return verifyToken(bearer);
+  const payload = await verifyToken(bearer);
+  const sub = payload.sub;
+  if (!sub) {
+    throw new Error("token missing sub claim");
+  }
+  const customerId = deriveCustomerId(`oidc:${sub}`);
+  return { tokenPayload: payload, customerId };
 }

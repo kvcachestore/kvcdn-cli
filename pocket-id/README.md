@@ -18,7 +18,7 @@ flyctl secrets set --app kvcachestore-pocket-id \
   PUBLIC_APP_URL=https://pocketid.kvcachestore.com \
   ENCRYPTION_KEY=<32-byte-hex> \
   DB_PROVIDER=sqlite \
-  DB_CONNECTION_URL=/app/backend/data/kvcachestore-pocket-id.db
+  DB_CONNECTION_STRING=/app/backend/data/kvcachestore-pocket-id.db
 ```
 
 Set on the `kvcachestore-pocket-id-cloudflared` Fly app:
@@ -62,10 +62,10 @@ The login page and authorize page branding is controlled in the Pocket ID admin 
 
 ## Back up the SQLite database
 
-The live SQLite database is at `/app/data/pocket-id.db` inside the container, not under `/app/backend/data/`.
+The live SQLite database is at `/app/backend/data/pocket-id.db` inside the container (mounted from the `pocket_id_data` Fly volume).
 
 ```bash
 flyctl ssh console --app kvcachestore-pocket-id
 # Inside the container:
-cp /app/data/pocket-id.db /data/pocket-id-$(date +%F).db
+cp /app/backend/data/pocket-id.db /tmp/pocket-id-$(date +%F).db
 ```

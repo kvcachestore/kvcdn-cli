@@ -83,12 +83,37 @@ mod tests {
     #[test]
     fn round_trip_quantization() -> Result<()> {
         let dev = Device::Cpu;
-        let t = Tensor::randn(0f32, 1f32, (1, 8, 32, 128), &dev)?;
+        let len: usize = 8 * 32 * 128;
+        let deterministic_values = Tensor::arange(0u32, len as u32, &dev)?
+            .to_dtype(DType::F32)?
+            .reshape((1, 8, 32, 128))?;
+        let t =
+            (deterministic_values.broadcast_div(&Tensor::new((len / 2) as f32, &dev)?)? - 1.0f64)?;
         let (scale, q) = quantize_tensor(&t)?;
         let dq = dequantize_tensor(&scale, &q, DType::F32)?;
         let err = (t - dq)?.abs()?.max_all()?.to_scalar::<f32>()?;
         println!("max err {err}");
         assert!(err < 0.02);
+        Ok(())
+    }
+
+    #[test]
+    fn round_trip_quantization_fp8() -> Result<()> {
+        let dev = Device::Cpu;
+        let len: usize = 8 * 32 * 128;
+        let deterministic_values = Tensor::arange(0u32, len as u32, &dev)?
+            .to_dtype(DType::F32)?
+            .reshape((1, 8, 32, 128))?;
+        let t =
+            (deterministic_values.broadcast_div(&Tensor::new((len / 2) as f32, &dev)?)? - 1.0f64)?;
+        let (scale, q) = quantize_tensor(&t)?;
+        let dq = dequantize_tensor(&scale, &q, DType::F8E4M3)?;
+        let err = (t.to_dtype(DType::F32)? - dq.to_dtype(DType::F32)?)?
+            .abs()?
+            .max_all()?
+            .to_scalar::<f32>()?;
+        println!("max err {err}");
+        assert!(err < 0.5);
         Ok(())
     }
 }

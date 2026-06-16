@@ -112,7 +112,13 @@ export async function oidcRoutes(fastify: FastifyInstance): Promise<void> {
 
     const issuerUrl = buildIssuerUrl(request);
     const clientId = process.env.KVCDN_CLIENT_ID ?? "kvcdn-cli";
-    const accessToken = await signAccessToken(issuerUrl, clientId, "kvcdn-user");
+    // Support deterministic subjects in tests by encoding the subject in the
+    // mock auth code: mock-auth-code-<subject>. Anything else falls back to the
+    // default test user so existing tests keep working.
+    const subject = code && code.startsWith("mock-auth-code-")
+      ? code.slice("mock-auth-code-".length) || "kvcdn-user"
+      : "kvcdn-user";
+    const accessToken = await signAccessToken(issuerUrl, clientId, subject);
 
     return reply.send({
       access_token: accessToken,

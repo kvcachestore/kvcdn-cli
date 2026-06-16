@@ -78,3 +78,21 @@ func (m *Kvcdn) DeployBackend(ctx context.Context, src *dagger.Directory, flyApi
 
 	return deployer.Sync(ctx)
 }
+
+// FlyCommand runs an arbitrary flyctl command in a container with the deploy token.
+// Useful for checking status, reading logs, or inspecting secrets when the local
+// CLI token is not available.
+func (m *Kvcdn) FlyCommand(ctx context.Context, flyApiToken *dagger.Secret, args []string) (string, error) {
+	flyInstaller := dag.Container().
+		From("alpine/curl").
+		WithExec([]string{"sh", "-c", "curl -L https://fly.io/install.sh | sh"})
+
+	cmd := append([]string{"flyctl"}, args...)
+	out, err := dag.Container().
+		From("alpine:latest").
+		WithFile("/usr/local/bin/flyctl", flyInstaller.File("/root/.fly/bin/flyctl")).
+		WithSecretVariable("FLY_API_TOKEN", flyApiToken).
+		WithExec(cmd).
+		Stdout(ctx)
+	return out, err
+}
