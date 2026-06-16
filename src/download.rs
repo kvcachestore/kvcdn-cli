@@ -29,9 +29,12 @@ pub fn run(args: crate::cli::DownloadArgs) -> Result<()> {
     }
 
     let output_path = args.output.unwrap_or_else(|| args.artifact_id.clone());
-    if output_path.contains('/') || output_path.contains('\\') || output_path.contains("..") {
+    if std::path::Path::new(&output_path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         anyhow::bail!(
-            "output path must be a single file name in the current directory, got: {output_path}"
+            "output path must not contain parent-directory references (..), got: {output_path}"
         );
     }
 
