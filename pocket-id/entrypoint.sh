@@ -36,6 +36,8 @@ INSERT OR REPLACE INTO app_config_variables (key, value) VALUES ('smtpSkipCertVe
 INSERT OR REPLACE INTO app_config_variables (key, value) VALUES ('smtpFrom', 'noreply@kvcachestore.com');
 INSERT OR REPLACE INTO app_config_variables (key, value) VALUES ('emailOneTimeAccessAsUnauthenticatedEnabled', 'true');
 INSERT OR REPLACE INTO app_config_variables (key, value) VALUES ('emailVerificationEnabled', 'false');
+INSERT OR REPLACE INTO app_config_variables (key, value) VALUES ('homePageUrl', '/settings/account');
+INSERT OR REPLACE INTO app_config_variables (key, value) VALUES ('emailsVerified', 'true');
 INSERT OR IGNORE INTO oidc_clients (
     id, created_at, name, secret,
     callback_urls, image_type, created_by_id,
