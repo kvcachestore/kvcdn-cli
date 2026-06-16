@@ -6,8 +6,9 @@ primary_region = "iad"
 
 [env]
   APP_ENV = "production"
-  PUBLIC_APP_URL = "https://pocketid.kvcachestore.com"
-  PORT = "3000"
+  APP_URL = "https://pocketid.kvcachestore.com"
+  PORT = "1411"
+  TRUST_PROXY = "true"
 
 [[mounts]]
   source = "pocket_id_data"
