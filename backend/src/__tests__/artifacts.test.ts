@@ -3,12 +3,17 @@ import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { deriveApiKey, deriveCustomerId } from "../auth.js";
 import { MemoryArtifactStore } from "../stores/memory-artifact-store.js";
+import { MemoryMetadataStore } from "../stores/memory-metadata-store.js";
 
 process.env.KVCDN_CLIENT_ID = "kvcdn-cli";
 
 async function startTestServer(port = 0): Promise<{ app: FastifyInstance; url: string }> {
   const { buildAndInit } = await import("../index.js");
-  const app = await buildAndInit({ artifactStore: new MemoryArtifactStore() });
+  const artifactStore = new MemoryArtifactStore();
+  const app = await buildAndInit({
+    artifactStore,
+    metadataStore: new MemoryMetadataStore(),
+  });
   await app.listen({ port, host: "127.0.0.1" });
   const address = app.server.address();
   if (address && typeof address === "object" && "port" in address) {
