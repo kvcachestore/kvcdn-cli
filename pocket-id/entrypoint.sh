@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-DB_PATH="/app/backend/data/pocket-id.db"
+DB_PATH="/app/backend/data/kvcachestore-pocket-id.db"
 
 # Ensure the DB directory exists (the Fly volume is mounted here).
 mkdir -p /app/backend/data
@@ -47,7 +47,7 @@ INSERT OR IGNORE INTO oidc_clients (
     datetime('now'),
     'kvcdn-cli',
     '',
-    '[]', NULL, NULL,
+    '["http://127.0.0.1:*", "http://localhost:*"]', NULL, NULL,
     1, 1, '[]',
     '{}', NULL, 0,
     NULL, 0

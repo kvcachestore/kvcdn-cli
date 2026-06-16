@@ -62,10 +62,10 @@ The login page and authorize page branding is controlled in the Pocket ID admin 
 
 ## Back up the SQLite database
 
-The live SQLite database is at `/app/backend/data/pocket-id.db` inside the container (mounted from the `pocket_id_data` Fly volume).
+The live SQLite database is at `/app/backend/data/kvcachestore-pocket-id.db` inside the container (mounted from the `pocket_id_data` Fly volume).
 
 ```bash
 flyctl ssh console --app kvcachestore-pocket-id
 # Inside the container:
-cp /app/backend/data/pocket-id.db /tmp/pocket-id-$(date +%F).db
+cp /app/backend/data/kvcachestore-pocket-id.db /tmp/pocket-id-$(date +%F).db
 ```
