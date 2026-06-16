@@ -25,13 +25,17 @@ function getClient(): S3Client {
   return client;
 }
 
-export async function presignedPutUrl(key: string): Promise<string> {
+export async function presignedPutUrl(key: string, sizeBytes: number): Promise<string> {
   const bucket = process.env.KVCDN_S3_BUCKET;
   if (!bucket) {
     throw new Error("KVCDN_S3_BUCKET is not configured");
   }
 
-  const command = new PutObjectCommand({ Bucket: bucket, Key: key });
+  const command = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    ContentLength: sizeBytes,
+  });
   return getSignedUrl(getClient(), command, { expiresIn: 300 });
 }
 
@@ -96,32 +100,45 @@ export interface ListedObject {
   size?: number;
 }
 
+export interface ListObjectsPage {
+  objects: ListedObject[];
+  nextContinuationToken?: string;
+}
+
 export async function listObjects(prefix: string): Promise<ListedObject[]> {
+  const page = await listObjectsPaginated(prefix, 1000);
+  if (page.nextContinuationToken) {
+    throw new Error("listObjects prefix returned more than 1000 objects; use listObjectsPaginated");
+  }
+  return page.objects;
+}
+
+export async function listObjectsPaginated(
+  prefix: string,
+  maxKeys: number,
+  continuationToken?: string
+): Promise<ListObjectsPage> {
   const bucket = process.env.KVCDN_S3_BUCKET;
   if (!bucket) {
     throw new Error("KVCDN_S3_BUCKET is not configured");
   }
 
+  const command = new ListObjectsV2Command({
+    Bucket: bucket,
+    Prefix: prefix,
+    MaxKeys: maxKeys,
+    ContinuationToken: continuationToken,
+  });
+  const response = await getClient().send(command);
   const objects: ListedObject[] = [];
-  let continuationToken: string | undefined;
-  do {
-    const command = new ListObjectsV2Command({
-      Bucket: bucket,
-      Prefix: prefix,
-      ContinuationToken: continuationToken,
-    });
-    const response = await getClient().send(command);
-    for (const item of response.Contents ?? []) {
-      if (item.Key) {
-        objects.push({
-          key: item.Key,
-          lastModified: item.LastModified,
-          size: item.Size,
-        });
-      }
+  for (const item of response.Contents ?? []) {
+    if (item.Key) {
+      objects.push({
+        key: item.Key,
+        lastModified: item.LastModified,
+        size: item.Size,
+      });
     }
-    continuationToken = response.NextContinuationToken;
-  } while (continuationToken);
-
-  return objects;
+  }
+  return { objects, nextContinuationToken: response.NextContinuationToken };
 }

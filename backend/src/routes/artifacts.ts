@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { v4 as uuidv4 } from "uuid";
 import { verifyBearer, type VerifiedCustomer } from "../auth.js";
-import { deleteObject, getObject, listObjects, presignedGetUrl, presignedPutUrl, putObject } from "../s3.js";
+import { deleteObject, getObject, listObjects, listObjectsPaginated, presignedGetUrl, presignedPutUrl, putObject } from "../s3.js";
 import { UploadMetaSchema } from "../types.js";
 
 interface ArtifactsParams {
@@ -41,6 +41,10 @@ function dataKey(org: string, customerId: string, project: string, artifactId: s
   return `${artifactPrefix(org, customerId, project, artifactId)}/${name}`;
 }
 
+function publicMetaKey(org: string, project: string, artifactId: string): string {
+  return `artifacts/public/orgs/${org}/projects/${project}/${artifactId}/.meta.json`;
+}
+
 function isValidArtifactId(id: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 }
@@ -51,6 +55,17 @@ async function requireAuth(request: FastifyRequest): Promise<VerifiedCustomer> {
     throw new Error("Unauthorized");
   }
   return verifyBearer(authHeader.slice("Bearer ".length));
+}
+
+function isNotFoundError(err: unknown): boolean {
+  if (err instanceof Error) {
+    const name = (err as { name?: string }).name ?? "";
+    return (
+      name === "NoSuchKey" ||
+      /not found/i.test(err.message)
+    );
+  }
+  return false;
 }
 
 async function optionalAuth(request: FastifyRequest): Promise<VerifiedCustomer | undefined> {
@@ -66,24 +81,14 @@ async function optionalAuth(request: FastifyRequest): Promise<VerifiedCustomer |
 }
 
 async function findPublicArtifact(org: string, project: string, artifactId: string): Promise<{ customerId: string; meta: ArtifactMeta } | undefined> {
-  const prefix = "artifacts/customers/";
-  const objects = await listObjects(prefix);
-  const suffix = `orgs/${org}/projects/${project}/${artifactId}/.meta.json`;
-  for (const item of objects) {
-    if (!item.key?.endsWith(suffix)) continue;
-    try {
-      const raw = await getObject(item.key);
-      const meta = JSON.parse(raw.toString("utf-8")) as ArtifactMeta;
-      if (meta.visibility === "public" && meta.artifact_id === artifactId) {
-        const parts = item.key.split("/");
-        const customerId = parts[2];
-        if (customerId) {
-          return { customerId, meta };
-        }
-      }
-    } catch {
-      // ignore unreadable metadata during public scan
+  try {
+    const raw = await getObject(publicMetaKey(org, project, artifactId));
+    const meta = JSON.parse(raw.toString("utf-8")) as ArtifactMeta;
+    if (meta.visibility === "public" && meta.artifact_id === artifactId) {
+      return { customerId: meta.customer_id, meta };
     }
+  } catch {
+    // No public pointer found.
   }
   return undefined;
 }
@@ -111,7 +116,7 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     const artifactId = uuidv4();
     const dataKeyPath = dataKey(org, customerId, project, artifactId, meta.name);
     const metaKeyPath = metaKey(org, customerId, project, artifactId);
-    const uploadUrl = await presignedPutUrl(dataKeyPath);
+    const uploadUrl = await presignedPutUrl(dataKeyPath, meta.size_bytes);
 
     const artifactMeta: ArtifactMeta = {
       ...meta,
@@ -121,6 +126,13 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       visibility: meta.visibility ?? "private",
     };
     await putObject(metaKeyPath, Buffer.from(JSON.stringify(artifactMeta), "utf-8"), "application/json");
+    if (artifactMeta.visibility === "public") {
+      await putObject(
+        publicMetaKey(org, project, artifactId),
+        Buffer.from(JSON.stringify(artifactMeta), "utf-8"),
+        "application/json"
+      );
+    }
 
     return reply.status(201).send({
       artifact_id: artifactId,
@@ -130,7 +142,8 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.get<{
     Params: ArtifactsParams;
-  }>("/v1/orgs/:org/projects/:project/artifacts", async (request: FastifyRequest<{ Params: ArtifactsParams }>, reply: FastifyReply) => {
+    Querystring: { limit?: string; continuation?: string };
+  }>("/v1/orgs/:org/projects/:project/artifacts", async (request: FastifyRequest<{ Params: ArtifactsParams; Querystring: { limit?: string; continuation?: string } }>, reply: FastifyReply) => {
     let customer: VerifiedCustomer;
     try {
       customer = await requireAuth(request);
@@ -139,12 +152,16 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     }
 
     const { org, project } = request.params;
+    const rawLimit = request.query.limit;
+    const limit = Math.min(Math.max(Number(rawLimit) || 100, 1), 1000);
+    const continuation = request.query.continuation;
+
     const prefix = `artifacts/customers/${customer.customerId}/orgs/${org}/projects/${project}/`;
-    const objects = await listObjects(prefix);
+    const page = await listObjectsPaginated(prefix, limit, continuation);
 
     const artifacts: ArtifactMeta[] = [];
     const seen = new Set<string>();
-    for (const item of objects) {
+    for (const item of page.objects) {
       if (!item.key?.endsWith("/.meta.json")) continue;
       const parts = item.key.split("/");
       const artifactId = parts[7];
@@ -159,7 +176,10 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       }
     }
 
-    return reply.status(200).send({ artifacts });
+    return reply.status(200).send({
+      artifacts,
+      continuation_token: page.nextContinuationToken,
+    });
   });
 
   fastify.get<{
@@ -182,7 +202,11 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
           const downloadUrl = await presignedGetUrl(dataKeyPath);
           return reply.status(200).send({ artifact_id: artifactId, download_url: downloadUrl });
         }
-      } catch {
+      } catch (err) {
+        if (!isNotFoundError(err)) {
+          fastify.log.error({ err }, "failed to read owner artifact metadata");
+          return reply.status(500).send({ error: "Internal server error" });
+        }
         // fall through to public lookup
       }
     }
@@ -232,6 +256,9 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       if (item.key) {
         await deleteObject(item.key);
       }
+    }
+    if (meta!.visibility === "public") {
+      await deleteObject(publicMetaKey(org, project, artifactId));
     }
 
     return reply.status(204).send();

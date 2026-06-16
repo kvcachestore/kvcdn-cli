@@ -29,6 +29,11 @@ pub fn run(args: crate::cli::DownloadArgs) -> Result<()> {
     }
 
     let output_path = args.output.unwrap_or_else(|| args.artifact_id.clone());
+    if output_path.contains('/') || output_path.contains('\\') || output_path.contains("..") {
+        anyhow::bail!(
+            "output path must be a single file name in the current directory, got: {output_path}"
+        );
+    }
 
     println!(
         "downloading {} from {} (org: {}, project: {})",

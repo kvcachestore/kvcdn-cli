@@ -184,6 +184,16 @@ export async function oidcRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   fastify.get("/device/activate", async (request, reply) => {
+    const adminSecret = process.env.KVCDN_ADMIN_SECRET;
+    if (adminSecret) {
+      const provided =
+        (request.query as Record<string, string>).secret ??
+        (request.headers["x-activation-secret"] as string | undefined);
+      if (provided !== adminSecret) {
+        return reply.status(401).send({ error: "Unauthorized" });
+      }
+    }
+
     const { user_code: userCode } = request.query as Record<string, string>;
     for (const auth of pendingDeviceAuths.values()) {
       if (auth.userCode === userCode) {

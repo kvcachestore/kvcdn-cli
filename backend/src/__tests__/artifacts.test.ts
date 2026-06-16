@@ -14,7 +14,7 @@ const storedObjects = new Map<string, Buffer>();
 jest.unstable_mockModule("../s3.js", () => {
   return {
     __esModule: true,
-    presignedPutUrl: async (key: string) => `https://s3.test.example/test-bucket/${key}?presigned=true`,
+    presignedPutUrl: async (key: string, _sizeBytes: number) => `https://s3.test.example/test-bucket/${key}?presigned=true`,
     presignedGetUrl: async (key: string) => `https://s3.test.example/test-bucket/${key}?download=true`,
     putObject: async (key: string, body: Buffer | string) => {
       storedObjects.set(key, Buffer.isBuffer(body) ? body : Buffer.from(body, "utf-8"));
@@ -31,6 +31,12 @@ jest.unstable_mockModule("../s3.js", () => {
       return Array.from(storedObjects.keys())
         .filter((key) => key.startsWith(prefix))
         .map((key) => ({ key, lastModified: new Date(), size: storedObjects.get(key)?.length ?? 0 }));
+    },
+    listObjectsPaginated: async (prefix: string, _maxKeys: number, _continuation?: string) => {
+      const objects = Array.from(storedObjects.keys())
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => ({ key, lastModified: new Date(), size: storedObjects.get(key)?.length ?? 0 }));
+      return { objects };
     },
   };
 });

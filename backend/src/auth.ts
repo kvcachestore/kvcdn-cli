@@ -89,7 +89,10 @@ export function clearJwksCache(): void {
 }
 
 function looksLikeApiKey(token: string): boolean {
-  return token.startsWith("kv_") && token.length > "kv_".length;
+  // API keys are kv_ followed by a hex derived key. This is stricter than a
+  // plain prefix so that JWTs (which are extremely unlikely to match) are not
+  // misrouted to API-key verification.
+  return /^kv_[0-9a-fA-F]{32,}$/.test(token);
 }
 
 export function getApiKeySeed(): string {

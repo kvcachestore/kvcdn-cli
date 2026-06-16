@@ -11,12 +11,38 @@ const DEFAULT_PROJECT: &str = "default";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
+    #[serde(default = "default_api_url")]
     pub api_url: String,
+    #[serde(default = "default_issuer_url")]
     pub issuer_url: String,
+    #[serde(default = "default_client_id")]
     pub client_id: String,
+    #[serde(default = "default_org")]
     pub default_org: String,
+    #[serde(default = "default_project")]
     pub default_project: String,
+    #[serde(default)]
     pub api_key: Option<String>,
+}
+
+fn default_api_url() -> String {
+    DEFAULT_API_URL.to_string()
+}
+
+fn default_issuer_url() -> String {
+    DEFAULT_ISSUER_URL.to_string()
+}
+
+fn default_client_id() -> String {
+    DEFAULT_CLIENT_ID.to_string()
+}
+
+fn default_org() -> String {
+    DEFAULT_ORG.to_string()
+}
+
+fn default_project() -> String {
+    DEFAULT_PROJECT.to_string()
 }
 
 fn pick(cli: Option<String>, env: Option<String>, file: Option<String>, default: &str) -> String {
@@ -57,13 +83,9 @@ impl Config {
         cli_api_key: Option<String>,
     ) -> Result<Self> {
         let file_cfg = match config_dir {
-            Some(dir) => Self::from_dir(dir),
-            None => Self::from_file(),
-        }
-        .unwrap_or_else(|e| {
-            eprintln!("warning: failed to read config file: {e}");
-            None
-        });
+            Some(dir) => Self::from_dir(dir)?,
+            None => Self::from_file()?,
+        };
 
         Ok(Self {
             api_url: pick(
@@ -267,7 +289,7 @@ default_project = "custom-project"
     }
 
     #[test]
-    fn load_tolerates_bad_config_dir() {
+    fn load_errors_for_malformed_config() {
         with_kvcdn_env_cleared(|| {
             let dir = tempfile::tempdir().unwrap();
             let kvcdn_dir = dir.path().join("kvcdn");
@@ -277,16 +299,11 @@ default_project = "custom-project"
             // from_dir returns an error for malformed TOML.
             assert!(Config::from_dir(dir.path()).is_err());
 
-            // Config::load tolerates the error and falls back to defaults.
-            let cfg =
+            // Config::load now surfaces the error so users notice typos.
+            assert!(
                 Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None, None)
-                    .unwrap();
-            assert_eq!(cfg.api_url, DEFAULT_API_URL);
-            assert_eq!(cfg.issuer_url, DEFAULT_ISSUER_URL);
-            assert_eq!(cfg.client_id, DEFAULT_CLIENT_ID);
-            assert_eq!(cfg.default_org, DEFAULT_ORG);
-            assert_eq!(cfg.default_project, DEFAULT_PROJECT);
-            assert_eq!(cfg.api_key, None);
+                    .is_err()
+            );
         });
     }
 

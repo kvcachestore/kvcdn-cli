@@ -1,4 +1,8 @@
 use anyhow::{Context, Result, anyhow};
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use tiny_http::{Response, Server};
@@ -7,8 +11,10 @@ use url::Url;
 #[allow(dead_code)]
 pub struct CallbackServer {
     pub redirect_uri: String,
-    rx: Receiver<Result<String>>,
-    handle: thread::JoinHandle<()>,
+    rx: Option<Receiver<Result<String>>>,
+    handle: Option<thread::JoinHandle<()>>,
+    shutdown: Arc<AtomicBool>,
+    server_addr: std::net::SocketAddr,
 }
 
 #[allow(dead_code)]
@@ -17,20 +23,27 @@ impl CallbackServer {
     pub fn start(state: &str) -> Result<Self> {
         let server = Server::http("127.0.0.1:0")
             .map_err(|e| anyhow!("failed to start callback server: {e}"))?;
-        let redirect_uri = format!(
-            "http://127.0.0.1:{}/callback",
-            server
-                .server_addr()
-                .to_ip()
-                .context("callback server not bound to an IP address")?
-                .port()
-        );
+        let server_addr = server
+            .server_addr()
+            .to_ip()
+            .context("callback server not bound to an IP address")?;
+        let redirect_uri = format!("http://127.0.0.1:{}/callback", server_addr.port());
         let expected_state = state.to_string();
         let (tx, rx): (Sender<Result<String>>, Receiver<Result<String>>) = mpsc::channel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_clone = shutdown.clone();
 
         let handle = thread::spawn(move || {
             let mut tx = Some(tx);
             for request in server.incoming_requests() {
+                // If the server is being shut down without a real callback, stop accepting.
+                if shutdown_clone.load(Ordering::SeqCst) {
+                    let _ = request.respond(
+                        Response::from_string("server shutting down").with_status_code(503),
+                    );
+                    break;
+                }
+
                 let url = format!("http://localhost{}", request.url());
                 let parsed = match Url::parse(&url) {
                     Ok(u) => u,
@@ -76,22 +89,41 @@ impl CallbackServer {
 
         Ok(Self {
             redirect_uri,
-            rx,
-            handle,
+            rx: Some(rx),
+            handle: Some(handle),
+            shutdown,
+            server_addr,
         })
     }
 
     /// Block until a callback is received.
-    pub fn wait(self) -> Result<String> {
-        let result = self
+    pub fn wait(mut self) -> Result<String> {
+        let rx = self
             .rx
+            .take()
+            .context("callback server receiver already consumed")?;
+        let result = rx
             .recv()
             .context("callback server channel closed")?
             .context("callback error");
-        self.handle
-            .join()
-            .map_err(|_| anyhow!("callback server thread panicked"))?;
+        if let Some(handle) = self.handle.take() {
+            handle
+                .join()
+                .map_err(|_| anyhow!("callback server thread panicked"))?;
+        }
         result
+    }
+}
+
+impl Drop for CallbackServer {
+    fn drop(&mut self) {
+        if self.handle.is_some() {
+            self.shutdown.store(true, Ordering::SeqCst);
+            // Unblock the server thread by making a dummy request.
+            if let Ok(mut stream) = TcpStream::connect(self.server_addr) {
+                let _ = stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            }
+        }
     }
 }
 

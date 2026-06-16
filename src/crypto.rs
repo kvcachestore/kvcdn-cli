@@ -74,11 +74,9 @@ fn load_key_from_keyring() -> Result<Option<Key>> {
     match entry.get_password() {
         Ok(hex) => {
             let mut key = [0u8; KEY_LEN];
-            if hex::decode_to_slice(&hex, &mut key).is_ok() {
-                Ok(Some(key))
-            } else {
-                Ok(None)
-            }
+            hex::decode_to_slice(&hex, &mut key)
+                .with_context(|| "keyring entry is not valid hex")?;
+            Ok(Some(key))
         }
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(anyhow::anyhow!("keyring error: {e}")),
