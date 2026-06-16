@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-DB_PATH="/app/backend/data/kvcachestore-pocket-id.db"
+DB_PATH="/app/backend/data/pocket-id.db"
 
 # Ensure the DB directory exists (the Fly volume is mounted here).
 mkdir -p /app/backend/data

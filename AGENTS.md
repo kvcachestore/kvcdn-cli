@@ -41,7 +41,7 @@ npm run dev       # tsx src/index.ts
 - CLI auth now prefers OIDC device-code flow when the issuer advertises it, falling back to a local callback authorization-code flow. No redirect URI registration is required for device-code clients.
 - Backend tests mock the OIDC provider via `KVCDN_MOCK_OIDC=true`; they do not need a live Pocket ID.
 - The backend also enters mock mode automatically when `KVCDN_ISSUER_URL` is unset, but `KVCDN_MOCK_OIDC=true` makes the mock path explicit.
-- The Pocket ID SQLite database lives on the Fly volume at `/app/backend/data/kvcachestore-pocket-id.db`. Seeding config in the image only works if the entrypoint writes to that mounted live DB on startup.
+- The Pocket ID SQLite database lives on the Fly volume at `/app/backend/data/pocket-id.db`. Seeding config in the image only works if the entrypoint writes to that mounted live DB on startup.
 - `.env` is tracked locally and contains secrets. Do not commit it.
 - Backend S3 setup: `forcePathStyle: true`, default `region: "us-east-1"`. Local stack needs `KVCDN_S3_FORCE_PATH_STYLE=true` and `KVCDN_S3_ENDPOINT` pointed at MinIO.
 - The local stack uses bucket `artifacts`, credentials `minioadmin/minioadmin`, and path-style URLs (`KVCDN_S3_FORCE_PATH_STYLE=true` in `deploy/local/backend/configmap.yaml`).

@@ -18,7 +18,7 @@ flyctl secrets set --app kvcachestore-pocket-id \
   PUBLIC_APP_URL=https://pocketid.kvcachestore.com \
   ENCRYPTION_KEY=<32-byte-hex> \
   DB_PROVIDER=sqlite \
-  DB_CONNECTION_STRING=/app/backend/data/kvcachestore-pocket-id.db
+  DB_CONNECTION_STRING=/app/backend/data/pocket-id.db
 ```
 
 Set on the `kvcachestore-pocket-id-cloudflared` Fly app:
