@@ -20,7 +20,6 @@ interface ArtifactsBody {
   num_tokens: number;
   num_layers: number;
   quantized: boolean;
-  customer_id?: string;
 }
 
 interface ArtifactMeta extends ArtifactsBody {
@@ -40,6 +39,10 @@ function metaKey(org: string, customerId: string, project: string, artifactId: s
 
 function dataKey(org: string, customerId: string, project: string, artifactId: string, name: string): string {
   return `${artifactPrefix(org, customerId, project, artifactId)}/${name}`;
+}
+
+function isValidArtifactId(id: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 }
 
 async function requireAuth(request: FastifyRequest): Promise<VerifiedCustomer> {
@@ -164,6 +167,9 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
   }>("/v1/orgs/:org/projects/:project/artifacts/:artifact_id/download", async (request: FastifyRequest<{ Params: ArtifactsParams }>, reply: FastifyReply) => {
     const customer = await optionalAuth(request);
     const { org, project, artifact_id: artifactId } = request.params;
+    if (!isValidArtifactId(artifactId)) {
+      return reply.status(400).send({ error: "invalid artifact_id" });
+    }
 
     // Authenticated owners can fetch their own artifacts (public or private).
     if (customer) {
@@ -204,6 +210,9 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     }
 
     const { org, project, artifact_id: artifactId } = request.params;
+    if (!isValidArtifactId(artifactId)) {
+      return reply.status(400).send({ error: "invalid artifact_id" });
+    }
     const metaKeyPath = metaKey(org, customer.customerId, project, artifactId);
     let meta: ArtifactMeta | undefined;
     try {
@@ -239,6 +248,9 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
     }
 
     const { org, project, artifact_id: artifactId } = request.params;
+    if (!isValidArtifactId(artifactId)) {
+      return reply.status(400).send({ error: "invalid artifact_id" });
+    }
     const metaKeyPath = metaKey(org, customer.customerId, project, artifactId);
     let meta: ArtifactMeta;
     try {
@@ -258,6 +270,14 @@ export async function artifactsRoutes(fastify: FastifyInstance): Promise<void> {
       data = await getObject(dataKeyPath);
     } catch {
       return reply.status(400).send({ error: "Artifact data not found" });
+    }
+
+    if (data.length !== meta.size_bytes) {
+      return reply.status(400).send({
+        error: "size mismatch",
+        expected: meta.size_bytes,
+        actual: data.length,
+      });
     }
 
     const actualSha256 = createHash("sha256").update(data).digest("hex");

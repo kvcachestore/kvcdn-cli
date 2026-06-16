@@ -24,7 +24,9 @@ interface PendingDeviceAuth {
   approved: boolean;
 }
 const pendingDeviceAuths = new Map<string, PendingDeviceAuth>();
+const pendingAuthCodes = new Map<string, PendingAuthCode>();
 const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 
 export async function getOidcKeyPair(): Promise<OidcKeyPair> {
   if (!keyPairPromise) {
@@ -84,6 +86,13 @@ interface DeviceAuthBody {
   scope?: string;
 }
 
+interface PendingAuthCode {
+  code: string;
+  subject: string;
+  createdAt: number;
+  redirectUri: string;
+}
+
 export async function oidcRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.addContentTypeParser(
     "application/x-www-form-urlencoded",
@@ -128,14 +137,28 @@ export async function oidcRoutes(fastify: FastifyInstance): Promise<void> {
     if (!redirectUri) {
       return reply.status(400).send({ error: "missing redirect_uri" });
     }
-    const code = "mock-auth-code-" + Math.random().toString(36).slice(2);
+    if (!isAllowedRedirectUri(redirectUri)) {
+      return reply.status(400).send({ error: "invalid redirect_uri" });
+    }
+
+    pruneAuthCodes();
+    const code = "mock-auth-code-" + randomBytes(16).toString("hex");
+    pendingAuthCodes.set(code, {
+      code,
+      subject: "kvcdn-user",
+      createdAt: Date.now(),
+      redirectUri,
+    });
     const separator = redirectUri.includes("?") ? "&" : "?";
-    return reply.redirect(`${redirectUri}${separator}code=${encodeURIComponent(code)}&state=${encodeURIComponent(state ?? "")}`);
+    return reply.redirect(
+      `${redirectUri}${separator}code=${encodeURIComponent(code)}&state=${encodeURIComponent(state ?? "")}`
+    );
   });
 
   fastify.post<{
     Body: DeviceAuthBody;
   }>("/device/auth", async (request, reply) => {
+    pruneDeviceAuths();
     const userCode = generateUserCode();
     const deviceCode = generateDeviceCode();
     const issuerUrl = buildIssuerUrl(request);
@@ -206,12 +229,18 @@ export async function oidcRoutes(fastify: FastifyInstance): Promise<void> {
       if (!code || !code.startsWith("mock-auth-code-")) {
         return reply.status(400).send({ error: "invalid_grant" });
       }
-      // Support deterministic subjects in tests by encoding the subject in the
-      // mock auth code: mock-auth-code-<subject>. Anything else falls back to the
-      // default test user so existing tests keep working.
-      const subject = code.startsWith("mock-auth-code-")
-        ? code.slice("mock-auth-code-".length) || "kvcdn-user"
-        : "kvcdn-user";
+
+      pruneAuthCodes();
+      let subject: string;
+      const stored = pendingAuthCodes.get(code);
+      if (stored) {
+        subject = stored.subject;
+        pendingAuthCodes.delete(code);
+      } else {
+        // Backward compatibility: tests may mint deterministic codes of the
+        // form mock-auth-code-<subject> without calling /auth first.
+        subject = code.slice("mock-auth-code-".length) || "kvcdn-user";
+      }
       const accessToken = await signAccessToken(issuerUrl, clientId, subject);
 
       return reply.send({
@@ -232,4 +261,40 @@ function buildIssuerUrl(request: { protocol: string; hostname: string; port?: nu
   const port = request.port;
   const portSuffix = port && String(port) !== "80" && String(port) !== "443" ? `:${port}` : "";
   return `${request.protocol}://${request.hostname}${portSuffix}/oidc`;
+}
+
+// Only allow local callback URLs for the mock authorization-code flow. This
+// prevents the mock endpoint from being used as an open redirector.
+function isAllowedRedirectUri(uri: string): boolean {
+  const allowed = process.env.KVCDN_REDIRECT_URI;
+  if (allowed) {
+    return uri === allowed;
+  }
+  try {
+    const url = new URL(uri);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function pruneAuthCodes(): void {
+  const cutoff = Date.now() - AUTH_CODE_TTL_MS;
+  for (const [code, pending] of pendingAuthCodes) {
+    if (pending.createdAt < cutoff) {
+      pendingAuthCodes.delete(code);
+    }
+  }
+}
+
+function pruneDeviceAuths(): void {
+  const now = Date.now();
+  for (const [code, pending] of pendingDeviceAuths) {
+    if (now > pending.createdAt + pending.expiresIn * 1000) {
+      pendingDeviceAuths.delete(code);
+    }
+  }
 }

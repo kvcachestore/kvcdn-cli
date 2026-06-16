@@ -124,6 +124,42 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    const KVCDN_ENV_VARS: &[&str] = &[
+        "KVCDN_API_URL",
+        "KVCDN_ISSUER_URL",
+        "KVCDN_CLIENT_ID",
+        "KVCDN_DEFAULT_ORG",
+        "KVCDN_DEFAULT_PROJECT",
+        "KVCDN_API_KEY",
+    ];
+
+    /// Run a closure with all KVCDN_* environment variables cleared, restoring
+    /// them afterwards. Config tests assume a clean environment so that
+    /// assertions about file/env/cli precedence are not affected by the calling
+    /// process's environment (e.g. a locally set KVCDN_API_KEY).
+    fn with_kvcdn_env_cleared<F: FnOnce()>(f: F) {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let saved: Vec<(&str, Option<String>)> = KVCDN_ENV_VARS
+            .iter()
+            .map(|&v| (v, env::var(v).ok()))
+            .collect();
+        for v in KVCDN_ENV_VARS {
+            // SAFETY: tests hold ENV_LOCK while mutating the environment and
+            // only config tests inspect these variables.
+            unsafe { env::remove_var(v) };
+        }
+        f();
+        for (v, val) in saved {
+            match val {
+                Some(val) => unsafe { env::set_var(v, val) },
+                None => unsafe { env::remove_var(v) },
+            }
+        }
+    }
 
     #[test]
     fn pick_uses_default_when_no_override() {
@@ -203,51 +239,55 @@ mod tests {
 
     #[test]
     fn load_uses_config_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let kvcdn_dir = dir.path().join("kvcdn");
-        std::fs::create_dir(&kvcdn_dir).unwrap();
-        std::fs::write(
-            kvcdn_dir.join("config.toml"),
-            r#"api_url = "https://api.custom.test"
+        with_kvcdn_env_cleared(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let kvcdn_dir = dir.path().join("kvcdn");
+            std::fs::create_dir(&kvcdn_dir).unwrap();
+            std::fs::write(
+                kvcdn_dir.join("config.toml"),
+                r#"api_url = "https://api.custom.test"
 issuer_url = "https://issuer.custom.test"
 client_id = "custom-client"
 default_org = "custom-org"
 default_project = "custom-project"
 "#,
-        )
-        .unwrap();
+            )
+            .unwrap();
 
-        let cfg =
-            Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None, None)
-                .unwrap();
-        assert_eq!(cfg.api_url, "https://api.custom.test");
-        assert_eq!(cfg.issuer_url, "https://issuer.custom.test");
-        assert_eq!(cfg.client_id, "custom-client");
-        assert_eq!(cfg.default_org, "custom-org");
-        assert_eq!(cfg.default_project, "custom-project");
-        assert_eq!(cfg.api_key, None);
+            let cfg =
+                Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None, None)
+                    .unwrap();
+            assert_eq!(cfg.api_url, "https://api.custom.test");
+            assert_eq!(cfg.issuer_url, "https://issuer.custom.test");
+            assert_eq!(cfg.client_id, "custom-client");
+            assert_eq!(cfg.default_org, "custom-org");
+            assert_eq!(cfg.default_project, "custom-project");
+            assert_eq!(cfg.api_key, None);
+        });
     }
 
     #[test]
     fn load_tolerates_bad_config_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let kvcdn_dir = dir.path().join("kvcdn");
-        std::fs::create_dir(&kvcdn_dir).unwrap();
-        std::fs::write(kvcdn_dir.join("config.toml"), "this is not valid toml").unwrap();
+        with_kvcdn_env_cleared(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let kvcdn_dir = dir.path().join("kvcdn");
+            std::fs::create_dir(&kvcdn_dir).unwrap();
+            std::fs::write(kvcdn_dir.join("config.toml"), "this is not valid toml").unwrap();
 
-        // from_dir returns an error for malformed TOML.
-        assert!(Config::from_dir(dir.path()).is_err());
+            // from_dir returns an error for malformed TOML.
+            assert!(Config::from_dir(dir.path()).is_err());
 
-        // Config::load tolerates the error and falls back to defaults.
-        let cfg =
-            Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None, None)
-                .unwrap();
-        assert_eq!(cfg.api_url, DEFAULT_API_URL);
-        assert_eq!(cfg.issuer_url, DEFAULT_ISSUER_URL);
-        assert_eq!(cfg.client_id, DEFAULT_CLIENT_ID);
-        assert_eq!(cfg.default_org, DEFAULT_ORG);
-        assert_eq!(cfg.default_project, DEFAULT_PROJECT);
-        assert_eq!(cfg.api_key, None);
+            // Config::load tolerates the error and falls back to defaults.
+            let cfg =
+                Config::load_with_config_dir(Some(dir.path()), None, None, None, None, None, None)
+                    .unwrap();
+            assert_eq!(cfg.api_url, DEFAULT_API_URL);
+            assert_eq!(cfg.issuer_url, DEFAULT_ISSUER_URL);
+            assert_eq!(cfg.client_id, DEFAULT_CLIENT_ID);
+            assert_eq!(cfg.default_org, DEFAULT_ORG);
+            assert_eq!(cfg.default_project, DEFAULT_PROJECT);
+            assert_eq!(cfg.api_key, None);
+        });
     }
 
     #[test]

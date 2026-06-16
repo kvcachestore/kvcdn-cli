@@ -50,8 +50,8 @@ impl Config {
         }
     }
 
-    pub(crate) fn into_runtime_config(self) -> RuntimeConfig {
-        RuntimeConfig {
+    pub(crate) fn into_runtime_config(self) -> Result<RuntimeConfig> {
+        Ok(RuntimeConfig {
             attention_bias: self.attention_bias,
             head_dim: self.head_dim,
             hidden_size: self.hidden_size,
@@ -63,8 +63,8 @@ impl Config {
             rms_norm_eps: self.rms_norm_eps,
             rope_theta: self.rope_theta,
             max_position_embeddings: self.max_position_embeddings,
-            hidden_act: self.hidden_act().unwrap_or(Activation::GeluPytorchTanh),
-        }
+            hidden_act: self.hidden_act()?,
+        })
     }
 }
 
@@ -174,10 +174,9 @@ struct RotaryEmbedding {
 }
 
 impl RotaryEmbedding {
-    fn new(dtype: DType, cfg: &RuntimeConfig, device: &Device) -> Result<Self> {
+    fn new(_dtype: DType, cfg: &RuntimeConfig, device: &Device) -> Result<Self> {
         let inv_freq = Tensor::new(calculate_inv_freq(cfg), device)?;
         let t = Tensor::arange(0, cfg.max_position_embeddings as u32, device)?
-            .to_dtype(dtype)?
             .reshape((cfg.max_position_embeddings, 1))?;
         let freqs = t.matmul(&inv_freq.reshape((1, inv_freq.elem_count()))?)?;
         Ok(Self {
@@ -382,13 +381,13 @@ pub(crate) struct Gemma {
 
 impl Gemma {
     pub(crate) fn new(vb: VarBuilder, cfg: Config, device: &Device) -> Result<Self> {
-        let cfg = cfg.into_runtime_config();
+        let cfg = cfg.into_runtime_config()?;
         let wte = embedding(cfg.vocab_size, cfg.hidden_size, vb.pp("model.embed_tokens"))?;
         let lm_head = Linear::new(wte.embeddings().clone(), None);
         let ln_f = RmsNorm::new(cfg.hidden_size, cfg.rms_norm_eps, vb.pp("model.norm"))?;
         let blocks: Vec<_> = (0..cfg.num_hidden_layers)
-            .map(|i| Block::load(vb.pp(format!("model.layers.{i}")), &cfg).unwrap())
-            .collect();
+            .map(|i| Block::load(vb.pp(format!("model.layers.{i}")), &cfg))
+            .collect::<Result<Vec<_>>>()?;
         let cache = Cache::new(vb.dtype(), &cfg, device)?;
         Ok(Self {
             wte,

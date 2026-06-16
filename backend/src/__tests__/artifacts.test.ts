@@ -262,11 +262,15 @@ describe("POST /v1/projects/:project/artifacts", () => {
     });
     expect(completeResponse.status).toBe(400);
     const body = (await completeResponse.json()) as { error: string };
-    expect(body.error).toBe("sha256 mismatch");
+    expect(body.error).toBe("size mismatch");
 
     const actualData = "expected-content-for-sha256";
     const expectedSha256 = createHash("sha256").update(actualData).digest("hex");
-    const metaWithCorrectSha = { ...meta, sha256: expectedSha256 };
+    const metaWithCorrectSha = {
+      ...meta,
+      sha256: expectedSha256,
+      size_bytes: Buffer.byteLength(actualData, "utf-8"),
+    };
     const upload2 = await fetch(`${baseUrl}/v1/orgs/acme/projects/acme/artifacts`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },

@@ -1,5 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { deriveApiKey, deriveCustomerId, getApiKeySeed, verifyBearer } from "../auth.js";
+import {
+  deriveApiKey,
+  deriveCustomerId,
+  getApiKeySeed,
+  getConfiguredOrgs,
+  verifyBearer,
+} from "../auth.js";
 
 interface VerifyBody {
   api_key?: string;
@@ -38,14 +44,28 @@ export async function apiKeyRoutes(fastify: FastifyInstance): Promise<void> {
       return reply.status(401).send({ error: "Unauthorized" });
     }
 
-    const orgSlug = request.body.org_slug?.trim();
+    const configuredOrgs = getConfiguredOrgs();
+    if (configuredOrgs.length === 0) {
+      return reply
+        .status(400)
+        .send({ error: "API key generation is disabled: KVCDN_API_KEY_ORGS is not configured" });
+    }
+
+    const orgSlug = request.body.org_slug?.trim().toLowerCase();
     if (!orgSlug) {
       return reply.status(400).send({ error: "missing org_slug" });
+    }
+    if (!configuredOrgs.includes(orgSlug)) {
+      return reply
+        .status(400)
+        .send({ error: "org_slug is not in the configured KVCDN_API_KEY_ORGS list" });
     }
 
     const seed = getApiKeySeed();
     const apiKey = deriveApiKey(seed, orgSlug);
-    const customerId = deriveCustomerId(`org:${orgSlug.toLowerCase()}`);
-    return reply.status(201).send({ api_key: apiKey, customer_id: customerId, org_slug: orgSlug });
+    const customerId = deriveCustomerId(`org:${orgSlug}`);
+    return reply
+      .status(201)
+      .send({ api_key: apiKey, customer_id: customerId, org_slug: orgSlug });
   });
 }

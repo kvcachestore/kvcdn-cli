@@ -9,26 +9,30 @@ use crate::model::{DEFAULT_REVISION, load_model, load_model_on};
 use crate::models::ModelConfig;
 use crate::output::{atomic_write, resolve_output_path};
 
-fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: bool) -> Vec<u32> {
-    tokenizer
+fn encode(
+    tokenizer: &tokenizers::Tokenizer,
+    text: &str,
+    add_special_tokens: bool,
+) -> Result<Vec<u32>> {
+    Ok(tokenizer
         .encode(text, add_special_tokens)
-        .expect("tokenization failed")
+        .map_err(|e| anyhow::anyhow!("tokenization failed: {e}"))?
         .get_ids()
-        .to_vec()
+        .to_vec())
 }
 
-fn context_of_length(tokenizer: &tokenizers::Tokenizer, len: usize) -> Vec<u32> {
+fn context_of_length(tokenizer: &tokenizers::Tokenizer, len: usize) -> Result<Vec<u32>> {
     let sentence = "Retrieval-augmented generation reuses documents across many queries. ";
-    let mut tokens = encode(tokenizer, sentence, true);
+    let mut tokens = encode(tokenizer, sentence, true)?;
     while tokens.len() < len {
-        tokens.extend(encode(tokenizer, sentence, false));
+        tokens.extend(encode(tokenizer, sentence, false)?);
     }
     tokens.truncate(len);
-    tokens
+    Ok(tokens)
 }
 
 fn median(mut xs: Vec<f64>) -> f64 {
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let n = xs.len();
     if n == 0 {
         return 0.0;
@@ -177,13 +181,13 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
     let mut rows = Vec::with_capacity(lengths.len());
     for &len in &lengths {
         let ctx_tokens = if let Some(text) = &context_text {
-            encode(&bundle.tokenizer, text, true)
+            encode(&bundle.tokenizer, text, true)?
                 .into_iter()
                 .cycle()
                 .take(len)
                 .collect::<Vec<_>>()
         } else {
-            context_of_length(&bundle.tokenizer, len)
+            context_of_length(&bundle.tokenizer, len)?
         };
         let prefill_s = time_full_prefill(&mut bundle, &ctx_tokens, args.reps.max(1))?;
         let kv_attn_s = time_kv_continuation(&mut bundle, &ctx_tokens, args.reps.max(1))?;

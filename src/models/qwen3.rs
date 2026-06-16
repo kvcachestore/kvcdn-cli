@@ -422,7 +422,7 @@ impl ModelForCausalLM {
         let lm_head = if cfg.tie_word_embeddings {
             Linear::new(base.embed_tokens.embeddings().clone(), None)
         } else {
-            linear_no_bias(cfg.vocab_size, cfg.hidden_size, vb.pp("lm_head"))?
+            linear_no_bias(cfg.hidden_size, cfg.vocab_size, vb.pp("lm_head"))?
         };
         Ok(Self { base, lm_head })
     }

@@ -12,22 +12,26 @@ use crate::model::{DEFAULT_REVISION, load_model, load_model_on};
 use crate::output::resolve_output_path;
 use crate::prefill::prefill;
 
-fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: bool) -> Vec<u32> {
-    tokenizer
+fn encode(
+    tokenizer: &tokenizers::Tokenizer,
+    text: &str,
+    add_special_tokens: bool,
+) -> Result<Vec<u32>> {
+    Ok(tokenizer
         .encode(text, add_special_tokens)
-        .expect("tokenization failed")
+        .map_err(|e| anyhow::anyhow!("tokenization failed: {e}"))?
         .get_ids()
-        .to_vec()
+        .to_vec())
 }
 
-fn context_of_length(tokenizer: &tokenizers::Tokenizer, len: usize) -> Vec<u32> {
+fn context_of_length(tokenizer: &tokenizers::Tokenizer, len: usize) -> Result<Vec<u32>> {
     let sentence = "Retrieval-augmented generation reuses documents across many queries. ";
-    let mut tokens = encode(tokenizer, sentence, true);
+    let mut tokens = encode(tokenizer, sentence, true)?;
     while tokens.len() < len {
-        tokens.extend(encode(tokenizer, sentence, false));
+        tokens.extend(encode(tokenizer, sentence, false)?);
     }
     tokens.truncate(len);
-    tokens
+    Ok(tokens)
 }
 
 pub fn run(args: QuantArgs) -> Result<()> {
@@ -42,12 +46,12 @@ pub fn run(args: QuantArgs) -> Result<()> {
             &bundle.tokenizer,
             &fs::read_to_string(path).with_context(|| format!("reading context file {path:?}"))?,
             true,
-        )
+        )?
     } else {
-        context_of_length(&bundle.tokenizer, args.context_tokens)
+        context_of_length(&bundle.tokenizer, args.context_tokens)?
     };
     let question = &args.question;
-    let q_tokens = encode(&bundle.tokenizer, question, false);
+    let q_tokens = encode(&bundle.tokenizer, question, false)?;
 
     println!("device={:?}  model={}", bundle.device, args.model);
 

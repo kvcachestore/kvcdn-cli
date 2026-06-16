@@ -10,7 +10,7 @@ function useMockOidc(): boolean {
 }
 
 export async function build(): Promise<FastifyInstance> {
-  const fastify = Fastify({ logger: false });
+  const fastify = Fastify({ logger: true });
 
   fastify.get("/health", async () => ({ status: "ok" }));
   fastify.register(artifactsRoutes);
@@ -33,7 +33,12 @@ export async function buildAndInit(): Promise<FastifyInstance> {
 
 async function start(): Promise<void> {
   const fastify = await buildAndInit();
-  const port = Number(process.env.KVCDN_API_PORT ?? "3000");
+  const rawPort = process.env.KVCDN_API_PORT ?? "3000";
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error(`KVCDN_API_PORT must be an integer between 1 and 65535, got: ${rawPort}`);
+    process.exit(1);
+  }
   const host = process.env.KVCDN_HOST ?? "0.0.0.0";
 
   try {

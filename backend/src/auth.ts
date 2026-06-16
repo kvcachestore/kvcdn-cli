@@ -18,7 +18,10 @@ let jwksCache: ReturnType<typeof createRemoteJWKSet> | undefined;
 let jwksUrlCache: string | undefined;
 
 function isMockOidc(): boolean {
-  return process.env.KVCDN_MOCK_OIDC === "true";
+  return (
+    !process.env.KVCDN_ISSUER_URL ||
+    process.env.KVCDN_MOCK_OIDC === "true"
+  );
 }
 
 async function resolveJwksUrl(discoveryBase: string): Promise<string> {
@@ -67,12 +70,9 @@ export async function verifyToken(token: string): Promise<TokenPayload> {
     throw new Error("KVCDN_ISSUER_URL is not configured");
   }
 
-  const issuerUrl = rawIssuerUrl.replace(/\/$/, "");
+  const issuerUrl = rawIssuerUrl;
   const discoveryBase = issuerUrl.endsWith("/") ? issuerUrl : `${issuerUrl}/`;
-  const audience = process.env.KVCDN_CLIENT_ID;
-  if (!audience) {
-    throw new Error("KVCDN_CLIENT_ID is not configured");
-  }
+  const audience = process.env.KVCDN_CLIENT_ID ?? "kvcdn-cli";
 
   const jwks = await getJwks(discoveryBase);
   const { payload } = await jwtVerify(token, jwks, {

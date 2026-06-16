@@ -275,7 +275,7 @@ impl CausalSelfAttention {
                     .contiguous()?
             }
             let v_seq_len = v.dims()[2];
-            if v_seq_len > 2 * self.max_position_embeddings {
+            if v_seq_len > self.max_position_embeddings {
                 v = v
                     .narrow(
                         D::Minus1,
@@ -434,8 +434,8 @@ impl Llama {
         };
         let ln_f = candle_nn::rms_norm(cfg.hidden_size, cfg.rms_norm_eps, vb.pp("model.norm"))?;
         let blocks: Vec<_> = (0..cfg.num_hidden_layers)
-            .map(|i| Block::load(vb.pp(format!("model.layers.{i}")), &cfg).unwrap())
-            .collect();
+            .map(|i| Block::load(vb.pp(format!("model.layers.{i}")), &cfg))
+            .collect::<Result<Vec<_>>>()?;
         let cache = Cache::new(vb.dtype(), &cfg, device)?;
         Ok(Self {
             wte,

@@ -155,6 +155,9 @@ pub fn poll_device_token(
                 continue;
             }
             Some("slow_down") => {
+                if started.elapsed() >= expires {
+                    anyhow::bail!("device login timed out");
+                }
                 std::thread::sleep(interval);
                 continue;
             }

@@ -9,7 +9,6 @@ export const UploadMetaSchema = z.object({
   num_tokens: z.number().int().nonnegative(),
   num_layers: z.number().int().nonnegative(),
   quantized: z.boolean(),
-  customer_id: z.string().min(1).optional(),
   visibility: z.enum(["public", "private"]).default("private"),
 });
 

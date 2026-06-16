@@ -10,12 +10,16 @@ use crate::model::{DEFAULT_REVISION, load_model};
 use crate::output::resolve_output_path;
 use crate::prefill::prefill;
 
-fn encode(tokenizer: &tokenizers::Tokenizer, text: &str, add_special_tokens: bool) -> Vec<u32> {
-    tokenizer
+fn encode(
+    tokenizer: &tokenizers::Tokenizer,
+    text: &str,
+    add_special_tokens: bool,
+) -> Result<Vec<u32>> {
+    Ok(tokenizer
         .encode(text, add_special_tokens)
-        .expect("tokenization failed")
+        .map_err(|e| anyhow::anyhow!("tokenization failed: {e}"))?
         .get_ids()
-        .to_vec()
+        .to_vec())
 }
 
 pub fn run(args: VerifyArgs) -> Result<()> {
@@ -31,8 +35,8 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     };
     let question = &args.question;
 
-    let ctx_tokens = encode(&bundle.tokenizer, &context, true);
-    let q_tokens = encode(&bundle.tokenizer, question, false);
+    let ctx_tokens = encode(&bundle.tokenizer, &context, true)?;
+    let q_tokens = encode(&bundle.tokenizer, question, false)?;
 
     println!("device={:?}  model={}", bundle.device, args.model);
 

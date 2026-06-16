@@ -48,6 +48,9 @@ fn read_meta<P: AsRef<Path>>(path: P) -> Result<Option<KVArtifact>> {
 }
 
 pub fn save_kv<P: AsRef<Path>>(cache: &KVCache, path: P, model_name: &str) -> Result<KVArtifact> {
+    if cache.is_empty() {
+        anyhow::bail!("cannot save empty KV cache");
+    }
     let num_layers = cache.len();
     let num_tokens = cache[0].0.dim(2)?;
     let dtype = format!("{:?}", cache[0].0.dtype());
@@ -82,6 +85,9 @@ pub fn save_quantized_kv<P: AsRef<Path>>(
     model_name: &str,
     target_dtype: DType,
 ) -> Result<KVArtifact> {
+    if layers.is_empty() {
+        anyhow::bail!("cannot save empty quantized KV cache");
+    }
     let num_layers = layers.len();
     let num_tokens = layers[0].1.dim(2)?;
     let dtype = format!("{:?}", target_dtype);
@@ -222,6 +228,15 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
     file.read_exact(&mut len_buf)?;
     let header_len = u64::from_le_bytes(len_buf) as usize;
 
+    // Defensive bounds: a safetensors header should never be this large, and
+    // malformed files should not be allowed to allocate unbounded memory.
+    const MAX_HEADER_LEN: usize = 16 * 1024 * 1024;
+    let file_len = file.metadata()?.len();
+    let available = file_len.saturating_sub(8);
+    if header_len > MAX_HEADER_LEN || header_len as u64 > available {
+        anyhow::bail!("invalid safetensors header length: {header_len} (file size {file_len})");
+    }
+
     let mut header_buf = vec![0u8; header_len];
     file.read_exact(&mut header_buf)?;
     let header: HashMap<String, serde_json::Value> = serde_json::from_slice(&header_buf)?;
@@ -280,7 +295,11 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
         .get(first_key)
         .ok_or_else(|| anyhow::anyhow!("missing first KV tensor {}", first_key))?;
 
-    let num_tokens = first.shape.get(2).copied().unwrap_or(0);
+    let num_tokens = first
+        .shape
+        .get(2)
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("unexpected KV tensor rank for {}", first_key))?;
     let dtype = if quantized {
         quant_header_dtype(&first.dtype)
     } else {
