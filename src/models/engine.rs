@@ -44,10 +44,10 @@ struct RawConfig {
 /// is honored in all cases via `ApiBuilder::from_env`.
 fn hf_api() -> Result<Api> {
     let builder = ApiBuilder::from_env();
-    if let Ok(cache_dir) = std::env::var("HF_HUB_CACHE")
-        && !cache_dir.is_empty()
-    {
-        return Ok(builder.with_cache_dir(cache_dir.into()).build()?);
+    if let Ok(cache_dir) = std::env::var("HF_HUB_CACHE") {
+        if !cache_dir.is_empty() {
+            return Ok(builder.with_cache_dir(cache_dir.into()).build()?);
+        }
     }
     Ok(builder.build()?)
 }

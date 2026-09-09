@@ -2,6 +2,7 @@ pub mod engine;
 pub(crate) mod registry;
 
 pub(crate) mod bloom;
+pub(crate) mod cache;
 pub(crate) mod chatglm;
 pub(crate) mod deepseek2;
 pub(crate) mod falcon;
@@ -14,15 +15,21 @@ pub(crate) mod granite_moe;
 pub(crate) mod llama;
 pub(crate) mod mamba;
 pub(crate) mod mamba2;
+pub(crate) mod mapper;
 pub(crate) mod olmo;
 pub(crate) mod phi3;
 pub(crate) mod qwen2;
 pub(crate) mod qwen3;
+pub(crate) mod rope;
 pub(crate) mod rwkv6;
 pub(crate) mod stable_lm;
 pub(crate) mod starcoder2;
 
-use candle_core::{Result, Tensor};
+pub use cache::{Cache, CacheLayout, KV};
+pub use mapper::{IdentityMapper, KVMapper, MapperRegistry, PassthroughMapper};
+pub use rope::{Rope, RopeConfig, RopeScaling, RotaryEmbedding, rope_from_config};
+
+use candle_core::{DType, Result, Tensor};
 
 /// A layer-wise key/value cache exposed by causal language-model adapters.
 pub type KVCache = Vec<(Tensor, Tensor)>;
@@ -38,6 +45,18 @@ pub struct ModelConfig {
     pub num_attention_heads: usize,
     pub head_dim: usize,
     pub num_key_value_heads: usize,
+}
+
+impl ModelConfig {
+    /// Derive the cache layout this model expects/produces.
+    pub fn cache_layout(&self, dtype: DType) -> CacheLayout {
+        CacheLayout {
+            num_layers: self.num_hidden_layers,
+            num_kv_heads: self.num_key_value_heads,
+            head_dim: self.head_dim,
+            dtype,
+        }
+    }
 }
 
 /// Trait implemented by every causal language-model adapter that supports
@@ -63,4 +82,39 @@ pub trait CausalLM {
 
     /// Return the generic configuration for this model.
     fn config(&self) -> ModelConfig;
+
+    /// Return the rope configuration if this model family supports
+    /// position-free cache mapping. Default is `None`.
+    fn rope_config(&self) -> Option<RopeConfig> {
+        None
+    }
+
+    /// Return the dtype used by this model's KV tensors. Default assumes F32.
+    fn kv_dtype(&self) -> DType {
+        DType::F32
+    }
 }
+
+/// Helper extension trait for callers that want typed cache operations.
+pub trait CausalLMCacheExt: CausalLM {
+    /// Return the current cache as a typed `Cache` object.
+    fn get_cache(&self) -> Result<Cache> {
+        let layout = self.config().cache_layout(self.kv_dtype());
+        let layers = self.get_kv_cache()?;
+        Cache::new(layout, layers)
+    }
+
+    /// Replace the current cache from a typed `Cache` object.
+    fn set_cache(&mut self, cache: Cache) -> Result<()> {
+        if cache.layout.num_layers != self.config().num_hidden_layers {
+            candle_core::bail!(
+                "cache layer count mismatch: expected {}, got {}",
+                self.config().num_hidden_layers,
+                cache.layout.num_layers
+            );
+        }
+        self.set_kv_cache(cache.layers)
+    }
+}
+
+impl<T: CausalLM + ?Sized> CausalLMCacheExt for T {}

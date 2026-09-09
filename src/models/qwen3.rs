@@ -475,4 +475,16 @@ impl CausalLM for ModelForCausalLM {
     fn config(&self) -> ModelConfig {
         to_model_config(self.base.config())
     }
+
+    fn rope_config(&self) -> Option<crate::models::rope::RopeConfig> {
+        Some(crate::models::rope::RopeConfig {
+            head_dim: self.base.config().head_dim,
+            rope_theta: self.base.config().rope_theta as f32,
+            rope_scaling: None,
+        })
+    }
+
+    fn kv_dtype(&self) -> DType {
+        self.base.dtype
+    }
 }

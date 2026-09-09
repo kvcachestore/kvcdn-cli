@@ -533,4 +533,23 @@ impl CausalLM for ModelForCausalLM {
     fn config(&self) -> ModelConfig {
         to_model_config(&self.base.cfg)
     }
+
+    fn rope_config(&self) -> Option<crate::models::rope::RopeConfig> {
+        Some(crate::models::rope::RopeConfig {
+            head_dim: self.base.cfg.head_dim(),
+            rope_theta: self.base.cfg.rope_theta,
+            rope_scaling: self.base.cfg.rope_scaling.as_ref().map(|cfg| {
+                crate::models::rope::RopeScaling {
+                    factor: cfg.factor,
+                    low_freq_factor: cfg.low_freq_factor,
+                    high_freq_factor: cfg.high_freq_factor,
+                    original_max_position_embeddings: cfg.original_max_position_embeddings,
+                }
+            }),
+        })
+    }
+
+    fn kv_dtype(&self) -> DType {
+        self.base.cache.cos.dtype()
+    }
 }
