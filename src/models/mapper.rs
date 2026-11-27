@@ -247,6 +247,19 @@ impl KVMapper for SameFamilyRoPEMapper {
                 "positions length {seq_len} does not match source sequence length {source_seq_len}"
             );
         }
+        // Stripping and re-applying RoPE uses offset 0 for the whole sequence,
+        // so accepting an offset prefix would silently rotate every token by
+        // the wrong amount.
+        let position_values = positions.to_vec1::<u32>()?;
+        if position_values
+            .iter()
+            .enumerate()
+            .any(|(index, position)| *position != index as u32)
+        {
+            candle_core::bail!(
+                "positions must be contiguous 0..{seq_len} for same-family RoPE mapping; got non-zero start or gap"
+            );
+        }
 
         let device = source.device();
         let source_rope = RotaryEmbedding::from_config(&self.source_rope, seq_len, dtype, &device)?;
@@ -479,7 +492,97 @@ mod tests {
     }
 
     #[test]
+    fn same_family_mapper_rejects_non_zero_start_positions() {
+        let device = Device::Cpu;
+        let layout = CacheLayout {
+            num_layers: 1,
+            num_kv_heads: 2,
+            head_dim: 8,
+            dtype: DType::F32,
+        };
+        let cache = random_cache(&device, 1, 2, 8, 5, DType::F32);
+        let rope = test_rope_config();
+        let mapper = SameFamilyRoPEMapper::new(layout, layout, rope, rope, "src", "tgt");
+        let positions = Tensor::arange(1u32, 6u32, &device).unwrap();
+
+        let err = mapper.map(&cache, &positions).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("contiguous"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("0.."),
+            "error does not name 0..: {message}"
+        );
+    }
+
+    fn max_diff(a: &Tensor, b: &Tensor) -> f32 {
+        (a - b)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .max_all()
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap()
+    }
+
+    #[test]
     fn rope_roundtrip_preserves_cache() {
+        let device = Device::Cpu;
+        let layout = CacheLayout {
+            num_layers: 2,
+            num_kv_heads: 3,
+            head_dim: 8,
+            dtype: DType::F32,
+        };
+        let seq_len = 5;
+        let cache = random_cache(&device, 2, 3, 8, seq_len, DType::F32);
+        let source_rope = RopeConfig {
+            rope_theta: 10_000.0,
+            ..test_rope_config()
+        };
+        let target_rope = RopeConfig {
+            rope_theta: 20_000.0,
+            ..test_rope_config()
+        };
+        let mapper =
+            SameFamilyRoPEMapper::new(layout, layout, source_rope, target_rope, "src", "tgt");
+        let positions = Tensor::arange(0u32, seq_len as u32, &device).unwrap();
+        let mapped = mapper.map(&cache, &positions).unwrap();
+
+        let source_rot =
+            RotaryEmbedding::from_config(&source_rope, seq_len, DType::F32, &device).unwrap();
+        let target_rot =
+            RotaryEmbedding::from_config(&target_rope, seq_len, DType::F32, &device).unwrap();
+
+        assert_eq!(mapped.num_layers(), cache.num_layers());
+        assert_eq!(mapped.layout, layout);
+        for (original, result) in cache.layers.iter().zip(mapped.layers.iter()) {
+            let expected_keys = target_rot
+                .apply(&source_rot.strip(&original.0, 0).unwrap(), 0)
+                .unwrap();
+            let expected_diff = max_diff(&expected_keys, &result.0);
+            assert!(
+                expected_diff < 1e-4,
+                "mapped keys diverge from strip-then-apply: {expected_diff}"
+            );
+            let source_diff = max_diff(&original.0, &result.0);
+            assert!(
+                source_diff > 1e-3,
+                "different rope configs should produce different keys: {source_diff}"
+            );
+            let value_diff = max_diff(&original.1, &result.1);
+            assert!(
+                value_diff < 1e-4,
+                "values changed during mapping: {value_diff}"
+            );
+        }
+    }
+
+    #[test]
+    fn rope_roundtrip_with_identical_config_inverts() {
         let device = Device::Cpu;
         let layout = CacheLayout {
             num_layers: 2,
@@ -493,18 +596,9 @@ mod tests {
         let positions = Tensor::arange(0u32, 5u32, &device).unwrap();
         let mapped = mapper.map(&cache, &positions).unwrap();
 
-        assert_eq!(mapped.num_layers(), cache.num_layers());
-        assert_eq!(mapped.layout, layout);
         for (original, result) in cache.layers.iter().zip(mapped.layers.iter()) {
             for (before, after) in [(&original.0, &result.0), (&original.1, &result.1)] {
-                let diff = (before - after)
-                    .unwrap()
-                    .abs()
-                    .unwrap()
-                    .max_all()
-                    .unwrap()
-                    .to_scalar::<f32>()
-                    .unwrap();
+                let diff = max_diff(before, after);
                 assert!(diff < 1e-4, "roundtrip diff too large: {diff}");
             }
         }

@@ -1,9 +1,13 @@
+use std::path::Path;
+
 use anyhow::{Context, Result, bail};
 use candle_core::{DType, Device, Tensor};
 
 use crate::cli::MapArgs;
-use crate::local::certificate::{Certificate, Provenance, RopeCertificate, write_certificate};
-use crate::local::kv_io;
+use crate::local::certificate::{
+    self, Certificate, Provenance, RopeCertificate, write_certificate,
+};
+use crate::local::kv_io::{self, KVArtifact};
 use crate::models::engine;
 use crate::models::mapper::{MapperRegistry, SameFamilyRoPEMapper};
 use crate::models::rope::{RopeConfig, RopeScaling};
@@ -22,12 +26,65 @@ fn source_dtype(dtype: &str) -> Result<DType> {
     }
 }
 
+/// Fail closed on sources whose RoPE math cannot be trusted: dequantized
+/// tensors look like plain floats once loaded, so the sidecar flag is the only
+/// reliable signal that the source was quantized.
+fn validate_source_artifact(artifact: &KVArtifact) -> Result<()> {
+    if artifact.quantized {
+        bail!(
+            "source artifact is quantized (dtype {}); experimental map requires an unquantized F16 or F32 source; produce an unquantized source artifact and retry",
+            artifact.dtype
+        );
+    }
+    source_dtype(&artifact.dtype)?;
+    Ok(())
+}
+
+/// Refuse to overwrite an artifact that already carries a verification claim:
+/// saving mapped tensors would leave the old certificate attached to new data
+/// if writing the replacement certificate failed.
+fn ensure_output_is_not_certified(path: &Path) -> Result<()> {
+    if certificate::read_certificate(path)?.is_some() {
+        bail!(
+            "refusing to overwrite already certified artifact at {}; use a new output path or scrub its certificate first",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Read the source RoPE config through `read_certificate` so schema and
+/// sidecar validation are applied before the config is trusted.
+fn source_rope_from_certificate(path: &Path) -> Result<Option<RopeConfig>> {
+    let Some(certificate) = certificate::read_certificate(path)? else {
+        return Ok(None);
+    };
+    certificate
+        .rope
+        .as_ref()
+        .map(rope_config_from_certificate)
+        .transpose()
+}
+
 fn rope_config_from_certificate(rope: &RopeCertificate) -> Result<RopeConfig> {
     let rope_scaling = match rope.rope_scaling.as_ref() {
-        Some(value) => Some(
-            serde_json::from_value::<RopeScaling>(value.clone())
-                .context("invalid rope_scaling in source certificate")?,
-        ),
+        Some(value) => {
+            if let Some(rope_type) = value.get("rope_type") {
+                match rope_type.as_str() {
+                    Some("llama3") => {}
+                    Some(other) => bail!(
+                        "unsupported rope_type {other:?} in source certificate; supported types: llama3 (scaling without rope_type is treated as legacy llama3)"
+                    ),
+                    None => bail!(
+                        "invalid rope_type in source certificate: expected a string; supported types: llama3"
+                    ),
+                }
+            }
+            Some(
+                serde_json::from_value::<RopeScaling>(value.clone())
+                    .context("invalid rope_scaling in source certificate")?,
+            )
+        }
         None => None,
     };
     Ok(RopeConfig {
@@ -40,6 +97,7 @@ fn rope_config_from_certificate(rope: &RopeCertificate) -> Result<RopeConfig> {
 fn rope_certificate(config: &RopeConfig) -> RopeCertificate {
     let rope_scaling = config.rope_scaling.map(|scaling| {
         serde_json::json!({
+            "rope_type": "llama3",
             "factor": scaling.factor,
             "low_freq_factor": scaling.low_freq_factor,
             "high_freq_factor": scaling.high_freq_factor,
@@ -83,8 +141,11 @@ pub fn run(args: MapArgs) -> Result<()> {
          until `kvcdn verify` succeeds."
     );
 
+    ensure_output_is_not_certified(Path::new(&args.output))?;
+
     let device = Device::Cpu;
     let (layers, artifact) = kv_io::load_kv(&args.input, &device)?;
+    validate_source_artifact(&artifact)?;
     let (first_k, _) = layers.first().context("source KV artifact has no layers")?;
     let (_, num_kv_heads, num_tokens, head_dim) = first_k.dims4()?;
     let dtype = source_dtype(&artifact.dtype)?;
@@ -99,11 +160,12 @@ pub fn run(args: MapArgs) -> Result<()> {
     let source_id = artifact.model_name.clone();
     let target_id = args.target_model.clone();
 
-    let source_rope = match artifact.certificate.as_ref().and_then(|c| c.rope.as_ref()) {
-        Some(rope) => rope_config_from_certificate(rope)?,
+    let source_rope = match source_rope_from_certificate(Path::new(&args.input))? {
+        Some(rope) => rope,
         None => {
             let revision = engine::resolve_revision(None);
-            let bundle = engine::load_model(&source_id, &revision, DType::F16)?;
+            let bundle = engine::load_model(&source_id, &revision, DType::F16)
+                .with_context(|| format!("loading source model {source_id}"))?;
             bundle.model.rope_config().context(
                 "source artifact has no RoPE certificate and source model exposes no RoPE config; refusing to produce an unrotated cache",
             )?
@@ -111,7 +173,8 @@ pub fn run(args: MapArgs) -> Result<()> {
     };
 
     let revision = engine::resolve_revision(None);
-    let target_bundle = engine::load_model(&target_id, &revision, DType::F16)?;
+    let target_bundle = engine::load_model(&target_id, &revision, DType::F16)
+        .with_context(|| format!("loading target model {target_id}"))?;
     let target_layout = target_bundle.model.config().cache_layout(DType::F16);
     let target_rope = target_bundle
         .model
@@ -146,7 +209,12 @@ pub fn run(args: MapArgs) -> Result<()> {
         artifact.tokens.clone(),
     )?;
     let certificate = mapped_certificate(&mapped_layers, &source_id, &target_id, &target_rope)?;
-    write_certificate(&args.output, &certificate)?;
+    write_certificate(&args.output, &certificate).with_context(|| {
+        format!(
+            "artifact was saved successfully at {} but its certificate could not be written",
+            args.output
+        )
+    })?;
 
     eprintln!(
         "Wrote experimental mapped artifact to {}. It is UNVERIFIED; run `kvcdn verify` to obtain token_exact evidence before use.",
@@ -157,9 +225,13 @@ pub fn run(args: MapArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use candle_core::{DType, Device, Tensor};
+    use serde_json::json;
 
     use super::*;
+    use crate::local::kv_io::KVArtifact;
     use crate::models::{RopeConfig, RopeScaling};
 
     fn rope_config() -> RopeConfig {
@@ -226,5 +298,176 @@ mod tests {
                 "unexpected error: {err}"
             );
         }
+    }
+
+    fn source_artifact(dtype: &str, quantized: bool) -> KVArtifact {
+        KVArtifact {
+            model_name: "source-model".to_string(),
+            num_layers: 2,
+            num_tokens: 3,
+            dtype: dtype.to_string(),
+            storage_dtype: Some(dtype.to_string()),
+            nbytes: 1,
+            quantized,
+            prompt: None,
+            tokens: None,
+            certificate: None,
+        }
+    }
+
+    #[test]
+    fn validate_source_artifact_rejects_quantized_sources() {
+        let err = validate_source_artifact(&source_artifact("F16", true)).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("quantized"), "unexpected error: {message}");
+        assert!(
+            message.contains("unquantized"),
+            "error does not direct user to unquantized source: {message}"
+        );
+    }
+
+    #[test]
+    fn validate_source_artifact_accepts_unquantized_float_sources() {
+        for dtype in ["F16", "F32"] {
+            assert!(validate_source_artifact(&source_artifact(dtype, false)).is_ok());
+        }
+        for dtype in ["BF16", "I8", "FP8", "mystery"] {
+            let err = validate_source_artifact(&source_artifact(dtype, false)).unwrap_err();
+            assert!(
+                err.to_string().contains("unsupported"),
+                "unexpected error for {dtype}: {err}"
+            );
+        }
+    }
+
+    fn llama3_scaling(rope_type: Option<&str>) -> serde_json::Value {
+        let mut scaling = json!({
+            "factor": 4.0,
+            "low_freq_factor": 1.0,
+            "high_freq_factor": 4.0,
+            "original_max_position_embeddings": 8192,
+        });
+        if let Some(rope_type) = rope_type {
+            scaling["rope_type"] = json!(rope_type);
+        }
+        scaling
+    }
+
+    fn rope_certificate_with_scaling(scaling: serde_json::Value) -> RopeCertificate {
+        RopeCertificate {
+            head_dim: 8,
+            rope_theta: 10_000.0,
+            rope_scaling: Some(scaling),
+        }
+    }
+
+    #[test]
+    fn rope_config_rejects_unsupported_rope_types() {
+        for rope_type in ["default", "dynamic"] {
+            let cert = rope_certificate_with_scaling(llama3_scaling(Some(rope_type)));
+            let err = rope_config_from_certificate(&cert).unwrap_err();
+            let message = err.to_string();
+            assert!(
+                message.contains("unsupported rope_type"),
+                "unexpected error: {message}"
+            );
+            assert!(
+                message.contains(rope_type),
+                "error does not name rejected type {rope_type}: {message}"
+            );
+            assert!(
+                message.contains("llama3"),
+                "error does not list supported types: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn rope_config_accepts_llama3_and_legacy_scaling() {
+        for scaling in [llama3_scaling(Some("llama3")), llama3_scaling(None)] {
+            let cert = rope_certificate_with_scaling(scaling);
+            assert_eq!(rope_config_from_certificate(&cert).unwrap(), rope_config());
+        }
+    }
+
+    #[test]
+    fn rope_config_rejects_malformed_scaling_fields() {
+        let mut scaling = llama3_scaling(Some("llama3"));
+        scaling["factor"] = json!("four");
+        let cert = rope_certificate_with_scaling(scaling);
+        let err = rope_config_from_certificate(&cert).unwrap_err();
+        assert!(
+            err.to_string().contains("invalid rope_scaling"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn rope_certificate_marks_scaling_as_llama3() {
+        let cert = rope_certificate(&rope_config());
+        let scaling = cert
+            .rope_scaling
+            .as_ref()
+            .expect("scaling should be emitted");
+        assert_eq!(scaling["rope_type"], json!("llama3"));
+        assert_eq!(rope_config_from_certificate(&cert).unwrap(), rope_config());
+    }
+
+    #[test]
+    fn ensure_output_is_not_certified_refuses_certified_output() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let output = dir.path().join("mapped.kv");
+        let cache = sample_cache();
+        kv_io::save_kv_with_meta(&cache, &output, "source-model", None, None)?;
+        let mut cert = mapped_certificate(&cache, "source-model", "target-model", &rope_config())?;
+        cert.verification = Some(certificate::Verification::token_exact(16, true));
+        certificate::write_certificate(&output, &cert)?;
+
+        let err = ensure_output_is_not_certified(&output).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("already certified"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("new output path"),
+            "error does not suggest a new path: {message}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_output_is_not_certified_allows_uncertified_output() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let output = dir.path().join("mapped.kv");
+        ensure_output_is_not_certified(&output)?;
+        kv_io::save_kv_with_meta(&sample_cache(), &output, "source-model", None, None)?;
+        ensure_output_is_not_certified(&output)?;
+        Ok(())
+    }
+
+    #[test]
+    fn source_rope_from_certificate_enforces_certificate_schema() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("source.kv");
+        let cache = sample_cache();
+        kv_io::save_kv_with_meta(&cache, &input, "source-model", None, None)?;
+        let cert = mapped_certificate(&cache, "source-model", "target-model", &rope_config())?;
+        certificate::write_certificate(&input, &cert)?;
+        assert_eq!(source_rope_from_certificate(&input)?, Some(rope_config()));
+
+        let meta_path = KVArtifact::meta_path(&input);
+        let mut artifact: KVArtifact = serde_json::from_str(&fs::read_to_string(&meta_path)?)?;
+        let mut invalid = cert;
+        invalid.schema = 0;
+        artifact.certificate = Some(invalid);
+        fs::write(&meta_path, serde_json::to_vec_pretty(&artifact)?)?;
+
+        let err = source_rope_from_certificate(&input).unwrap_err();
+        assert!(
+            err.to_string().contains("unsupported certificate schema"),
+            "unexpected error: {err}"
+        );
+        Ok(())
     }
 }
