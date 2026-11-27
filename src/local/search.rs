@@ -170,6 +170,7 @@ mod tests {
             quantized: false,
             prompt: None,
             tokens: Some(tokens),
+            certificate: None,
         }
     }
 
