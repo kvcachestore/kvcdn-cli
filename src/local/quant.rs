@@ -13,17 +13,52 @@ use crate::local::kv_io;
 use crate::local::kv_quant::quantize_kv;
 use crate::local::prefill::prefill;
 use crate::local::tokenize::{context_of_length, encode};
+use crate::models::KVCache;
 use crate::models::engine::{load_model, load_model_on, resolve_revision};
-use crate::models::{Cache, CacheLayout, KVCache};
 
-fn quant_verification(max_abs_logit_delta: f64, verify_result: &str) -> Verification {
-    Verification {
-        method: "logits".to_string(),
-        passed: verify_result == "Match",
-        // No token count is supplied to this helper; do not invent one.
-        tokens: 0,
-        max_abs_logit_delta,
-    }
+/// Build a certificate describing a quantized artifact from its actual KV
+/// layers, with quant provenance. Verification evidence is supplied by the
+/// caller: it is only present when a comparison was actually performed.
+fn quant_certificate(
+    cache: &KVCache,
+    args: &QuantArgs,
+    art: &kv_io::KVArtifact,
+) -> Result<Certificate> {
+    let mut cert = Certificate::from_layers(
+        cache,
+        &args.model,
+        &art.dtype,
+        art.storage_dtype.as_deref(),
+        art.quantized,
+    )?;
+    cert.provenance = Some(Provenance {
+        source: None,
+        license: None,
+        transform_chain: vec!["quant".to_string()],
+        scrubbed: false,
+    });
+    Ok(cert)
+}
+
+fn write_certificate_with_context(output_path: &Path, cert: &Certificate) -> Result<()> {
+    certificate::write_certificate(output_path, cert).with_context(|| {
+        format!(
+            "artifact was saved successfully at {} but its certificate could not be written",
+            output_path.display()
+        )
+    })
+}
+
+fn write_quant_certificate(
+    output_path: &Path,
+    cache: &KVCache,
+    args: &QuantArgs,
+    art: &kv_io::KVArtifact,
+    verification: Option<Verification>,
+) -> Result<()> {
+    let mut cert = quant_certificate(cache, args, art)?;
+    cert.verification = verification;
+    write_certificate_with_context(output_path, &cert)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -248,8 +283,10 @@ pub fn run(args: QuantArgs) -> Result<()> {
         bundle.model.set_kv_cache(orig_cache)?;
         let a = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
-        // Path B: quantized -> dequantized KV cache.
+        // Path B: quantized -> dequantized KV cache. Reuse the loaded cache
+        // for the certificate instead of reloading the artifact later.
         let (q_cache, _) = kv_io::load_kv(output_path, &bundle.device)?;
+        let mut cert = quant_certificate(&q_cache, &args, q_art)?;
         let q_cache_for_verify = prepare_dequantized_cache(q_cache, dequant_dtype)?;
         bundle.model.set_kv_cache(q_cache_for_verify)?;
         let b = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
@@ -290,6 +327,11 @@ pub fn run(args: QuantArgs) -> Result<()> {
         println!("{original_label}: {a_text:?}");
         println!("{quantized_label}: {b_text:?}");
 
+        // Persist the outcome before bailing so mismatches leave truthful
+        // failed evidence on the artifact, just like `verify::run` does.
+        cert.verification = Some(Verification::token_exact(args.n, matched));
+        write_certificate_with_context(output_path, &cert)?;
+
         if !matched {
             let idx_list: Vec<String> = mismatch_indices.iter().map(|i| i.to_string()).collect();
             anyhow::bail!(
@@ -297,37 +339,12 @@ pub fn run(args: QuantArgs) -> Result<()> {
                 idx_list.join(", ")
             );
         }
+    } else {
+        // No comparison ran: the artifact is certified as quant-produced but
+        // carries no verification claim at all.
+        let (q_cache, _) = kv_io::load_kv(output_path, &bundle.device)?;
+        write_quant_certificate(output_path, &q_cache, &args, q_art, None)?;
     }
-
-    let (q_cache_loaded, _) = kv_io::load_kv(output_path, &bundle.device)?;
-    let (k, _) = q_cache_loaded
-        .first()
-        .context("quantized KV cache has no layers")?;
-    let (_, num_kv_heads, _, head_dim) = k.dims4()?;
-    let cert_cache = Cache::new(
-        CacheLayout {
-            num_layers: q_cache_loaded.len(),
-            num_kv_heads,
-            head_dim,
-            dtype: k.dtype(),
-        },
-        q_cache_loaded,
-    )?;
-    let mut cert = Certificate::from_cache(
-        &cert_cache,
-        &args.model,
-        &q_art.dtype,
-        q_art.storage_dtype.as_deref(),
-        q_art.quantized,
-    );
-    cert.verification = Some(quant_verification(err as f64, &verify_result));
-    cert.provenance = Some(Provenance {
-        source: None,
-        license: None,
-        transform_chain: vec!["quant".to_string()],
-        scrubbed: false,
-    });
-    certificate::write_certificate(output_path, &cert)?;
 
     let event = QuantEvent {
         input_path: input_path.to_string_lossy().to_string(),
@@ -535,21 +552,88 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn quant_verification_only_passes_on_match() {
-        let matched = quant_verification(0.01, "Match");
-        assert_eq!(matched.method, "logits");
-        assert!(matched.passed);
-        assert_eq!(matched.max_abs_logit_delta, 0.01);
+    fn write_and_read_certificate(verification: Option<Verification>) -> Result<Certificate> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("artifact.kv");
+        let output = dir.path().join("quantized.kv");
+        let cache = make_cache(2, 8, DType::F16);
+        let args = make_quant_args(
+            Some(input.to_str().unwrap()),
+            Some(output.to_str().unwrap()),
+            "F16",
+        );
+        let pipeline = run_quant_pipeline(&cache, &args, kv_io::QuantDtype::Float(DType::F16))?;
+        let (loaded, _) = kv_io::load_kv(&pipeline.output_path, &Device::Cpu)?;
+        write_quant_certificate(
+            &pipeline.output_path,
+            &loaded,
+            &args,
+            &pipeline.q_art,
+            verification,
+        )?;
+        certificate::read_certificate(&pipeline.output_path)?
+            .context("quant pipeline did not write a certificate")
+    }
 
-        for result in ["Mismatch", "Skipped"] {
-            let verification = quant_verification(0.01, result);
-            assert_eq!(verification.method, "logits");
-            assert!(
-                !verification.passed,
-                "{result} must not be recorded as a pass"
-            );
-            assert_eq!(verification.max_abs_logit_delta, 0.01);
-        }
+    #[test]
+    fn quant_certificate_records_token_exact_pass() -> Result<()> {
+        let cert = write_and_read_certificate(Some(Verification::token_exact(4, true)))?;
+        let verification = cert.verification.context("missing verification")?;
+        assert_eq!(verification, Verification::token_exact(4, true));
+        assert_eq!(verification.tokens, 4);
+        assert_eq!(verification.max_abs_logit_delta, 0.0);
+        assert_eq!(
+            cert.provenance
+                .context("missing provenance")?
+                .transform_chain,
+            vec!["quant".to_string()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quant_certificate_records_token_exact_mismatch() -> Result<()> {
+        let cert = write_and_read_certificate(Some(Verification::token_exact(4, false)))?;
+        let verification = cert.verification.context("missing verification")?;
+        assert_eq!(verification, Verification::token_exact(4, false));
+        assert!(!verification.passed);
+        assert_eq!(verification.tokens, 4);
+        assert_eq!(verification.max_abs_logit_delta, 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn quant_certificate_omits_verification_when_skipped() -> Result<()> {
+        let cert = write_and_read_certificate(None)?;
+        assert_eq!(cert.verification, None);
+        assert_eq!(
+            cert.provenance
+                .context("quant artifact must still be certified")?
+                .transform_chain,
+            vec!["quant".to_string()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quant_certificate_write_error_explains_artifact_was_saved() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cache = make_cache(2, 8, DType::F16);
+        let quantized = crate::local::kv_quant::quantize_kv(&cache)?;
+        let q_art = kv_io::save_quantized_kv(
+            &quantized,
+            &dir.path().join("quantized.kv"),
+            "test-model",
+            kv_io::QuantDtype::Float(DType::F16),
+        )?;
+        let args = make_quant_args(None, None, "F16");
+        let err =
+            write_quant_certificate(&dir.path().join("missing.kv"), &cache, &args, &q_art, None)
+                .unwrap_err();
+        assert!(
+            err.to_string().contains("artifact was saved successfully"),
+            "unexpected error: {err}"
+        );
+        Ok(())
     }
 }

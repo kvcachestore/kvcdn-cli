@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::local::kv_io::{self, read_meta, write_meta};
-use crate::models::Cache;
+use crate::models::{Cache, KVCache};
 
 /// Version of the compatibility certificate schema written by this build.
 pub const CERTIFICATE_SCHEMA: u8 = 1;
@@ -55,6 +55,19 @@ pub struct Verification {
     pub max_abs_logit_delta: f64,
 }
 
+impl Verification {
+    /// Record a token-exact continuation comparison. No logits were measured,
+    /// so the logit-delta field is left at its neutral default.
+    pub fn token_exact(n: usize, matched: bool) -> Self {
+        Self {
+            method: "token_exact".to_string(),
+            passed: matched,
+            tokens: n,
+            max_abs_logit_delta: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Provenance {
     #[serde(default)]
@@ -68,6 +81,40 @@ pub struct Provenance {
 }
 
 impl Certificate {
+    /// Build a minimal certificate from raw KV layers, deriving the layout
+    /// from the first layer's tensor dims. Optional sections are left unset
+    /// for callers to fill in (model/tokenizer hashes, RoPE, verification,
+    /// provenance).
+    pub fn from_layers(
+        cache: &KVCache,
+        model_name: &str,
+        dtype: &str,
+        storage_dtype: Option<&str>,
+        quantized: bool,
+    ) -> Result<Self> {
+        let (first_k, _) = cache
+            .first()
+            .context("cannot certify a KV cache with no layers")?;
+        let (_, num_kv_heads, _, head_dim) = first_k.dims4()?;
+        Ok(Self {
+            schema: CERTIFICATE_SCHEMA,
+            model_name: model_name.to_string(),
+            model_config_sha256: None,
+            tokenizer_sha256: None,
+            kv_layout: KvLayout {
+                num_layers: cache.len(),
+                num_kv_heads,
+                head_dim,
+            },
+            rope: None,
+            dtype: dtype.to_string(),
+            storage_dtype: storage_dtype.map(str::to_string),
+            quantized,
+            verification: None,
+            provenance: None,
+        })
+    }
+
     /// Build a minimal certificate from the typed cache layout and artifact
     /// dtype information. Optional sections are left unset for callers to fill
     /// in (model/tokenizer hashes, RoPE, verification, provenance).
@@ -453,6 +500,54 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn token_exact_verification_records_exact_token_comparison() {
+        let passed = Verification::token_exact(16, true);
+        assert_eq!(passed.method, "token_exact");
+        assert!(passed.passed);
+        assert_eq!(passed.tokens, 16);
+        assert_eq!(passed.max_abs_logit_delta, 0.0);
+
+        let failed = Verification::token_exact(16, false);
+        assert_eq!(failed.method, "token_exact");
+        assert!(!failed.passed);
+        assert_eq!(failed.tokens, 16);
+        assert_eq!(failed.max_abs_logit_delta, 0.0);
+    }
+
+    #[test]
+    fn certificate_from_layers_derives_kv_layout() -> Result<()> {
+        let cert = Certificate::from_layers(&make_cache(2)?, "test-model", "I8", Some("U8"), true)?;
+
+        assert_eq!(cert.schema, CERTIFICATE_SCHEMA);
+        assert_eq!(cert.model_name, "test-model");
+        assert_eq!(
+            cert.kv_layout,
+            KvLayout {
+                num_layers: 2,
+                num_kv_heads: 4,
+                head_dim: 8,
+            }
+        );
+        assert_eq!(cert.dtype, "I8");
+        assert_eq!(cert.storage_dtype.as_deref(), Some("U8"));
+        assert!(cert.quantized);
+        assert_eq!(cert.rope, None);
+        assert_eq!(cert.verification, None);
+        assert_eq!(cert.provenance, None);
+        Ok(())
+    }
+
+    #[test]
+    fn certificate_from_layers_rejects_empty_cache() {
+        let err =
+            Certificate::from_layers(&Vec::new(), "test-model", "F16", None, false).unwrap_err();
+        assert!(
+            err.to_string().contains("no layers"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
