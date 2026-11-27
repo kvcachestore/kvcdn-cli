@@ -2,8 +2,8 @@ use anyhow::Result;
 use clap::Parser;
 use kvcdn::cli::{
     AdminArgs, ApiKeyArgs, BenchmarkArgs, DeleteArgs, DiagArgs, DownloadArgs, InferArgs, ListArgs,
-    LoginArgs, LogoutArgs, PlotArgs, QuantArgs, QuotaArgs, SearchArgs, UploadArgs, VerifyArgs,
-    WhoamiArgs,
+    LoginArgs, LogoutArgs, MapArgs, PlotArgs, QuantArgs, QuotaArgs, SearchArgs, UploadArgs,
+    VerifyArgs, WhoamiArgs,
 };
 use kvcdn::cli::{AdminCommand, ApiKeyCommand};
 use kvcdn::telemetry::{self, TelemetryEvent};
@@ -28,6 +28,8 @@ enum Cli {
     Plot(PlotArgs),
     /// Quantize a KV artifact and optionally verify accuracy.
     Quant(QuantArgs),
+    /// Experimental: map a KV artifact into a same-family target model.
+    Map(MapArgs),
     /// Authenticate with the hosted KVCDN service.
     Login(LoginArgs),
     /// Remove stored OIDC tokens and API key.
@@ -61,6 +63,7 @@ fn command_name(cli: &Cli) -> &'static str {
         Cli::Benchmark(_) => "benchmark",
         Cli::Plot(_) => "plot",
         Cli::Quant(_) => "quant",
+        Cli::Map(_) => "map",
         Cli::Login(_) => "login",
         Cli::Logout(_) => "logout",
         Cli::ApiKey(_) => "api-key",
@@ -88,6 +91,7 @@ fn run_command(cli: Cli) -> Result<()> {
             &args.model,
         ),
         Cli::Quant(args) => local::quant::run(args),
+        Cli::Map(args) => local::map::run(args),
         Cli::Login(args) => hosted::login::run(args),
         Cli::Logout(args) => hosted::logout::run(args),
         Cli::ApiKey(args) => match args.command {
@@ -213,6 +217,32 @@ mod tests {
                 assert_eq!(args.query, "hello");
             }
             _ => panic!("expected Search subcommand"),
+        }
+    }
+
+    #[test]
+    fn cli_map_requires_experimental_opt_in() {
+        let cli = Cli::try_parse_from([
+            "kvcdn",
+            "map",
+            "--input",
+            "source.kv",
+            "--output",
+            "mapped.kv",
+            "--target-model",
+            "Qwen/Qwen3-0.6B",
+        ])
+        .unwrap();
+        match cli {
+            Cli::Map(args) => {
+                assert!(!args.experimental);
+                let err = run_command(Cli::Map(args)).unwrap_err();
+                assert!(
+                    err.to_string().contains("--experimental"),
+                    "unexpected error: {err:#}"
+                );
+            }
+            _ => panic!("expected Map subcommand"),
         }
     }
 }
