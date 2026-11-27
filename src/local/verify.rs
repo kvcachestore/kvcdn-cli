@@ -9,7 +9,7 @@ use crate::local::certificate::{self, Certificate, Provenance, Verification};
 use crate::local::continuation::generate;
 use crate::local::kv_io;
 use crate::local::prefill::prefill;
-use crate::local::tokenize::encode;
+use crate::local::tokenize::{encode, encode_for_cache};
 use crate::models::engine::{load_model, resolve_revision};
 
 pub fn run(args: VerifyArgs) -> Result<()> {
@@ -29,7 +29,8 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     };
     let question = &args.question;
 
-    let ctx_tokens = encode(&bundle.tokenizer, &context, true)?;
+    // Cache-side encoding must match hosted prefix search exactly.
+    let ctx_tokens = encode_for_cache(&bundle.tokenizer, &context)?;
     let q_tokens = encode(&bundle.tokenizer, question, false)?;
 
     println!("device={:?}  model={}", bundle.device, args.model);

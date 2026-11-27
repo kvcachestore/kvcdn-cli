@@ -217,6 +217,15 @@ impl ApiClient {
         Self::with_credential_store(cfg, credentials)
     }
 
+    /// Fail early when neither an API key nor a login session is available.
+    /// This reuses the normal credential store and performs no network I/O.
+    pub fn require_credentials(&self) -> Result<()> {
+        self.credentials
+            .load()
+            .context("hosted authentication required")?;
+        Ok(())
+    }
+
     fn bearer_token(&mut self) -> Result<String> {
         match self.credentials.load()? {
             Credentials::ApiKey(k) => Ok(k),
