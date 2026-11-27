@@ -11,16 +11,6 @@ use crate::local::kv_io;
 use crate::local::prefill::prefill;
 use crate::local::tokenize::encode;
 use crate::models::engine::{load_model, resolve_revision};
-use crate::models::{Cache, CacheLayout};
-
-fn verification_for_match(n: usize, matched: bool) -> Verification {
-    Verification {
-        method: "token_exact".to_string(),
-        passed: matched,
-        tokens: n,
-        max_abs_logit_delta: 0.0,
-    }
-}
 
 pub fn run(args: VerifyArgs) -> Result<()> {
     let mut bundle = load_model(
@@ -74,7 +64,20 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     println!("KV artifact path: {}", kv_path.display());
 
     let (cache, _) = kv_io::load_kv(&kv_path, &bundle.device)?;
-    bundle.model.set_kv_cache(cache.clone())?;
+    let mut cert = Certificate::from_layers(
+        &cache,
+        &args.model,
+        &art.dtype,
+        art.storage_dtype.as_deref(),
+        art.quantized,
+    )?;
+    cert.provenance = Some(Provenance {
+        source: None,
+        license: None,
+        transform_chain: vec!["verify".to_string()],
+        scrubbed: false,
+    });
+    bundle.model.set_kv_cache(cache)?;
     let b = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
     let mut mismatches: Vec<usize> = Vec::new();
@@ -84,32 +87,13 @@ pub fn run(args: VerifyArgs) -> Result<()> {
         }
     }
     let matched = mismatches.is_empty();
-    let (k, _) = cache.first().context("loaded KV cache has no layers")?;
-    let (_, num_kv_heads, _, head_dim) = k.dims4()?;
-    let cert_cache = Cache::new(
-        CacheLayout {
-            num_layers: cache.len(),
-            num_kv_heads,
-            head_dim,
-            dtype: k.dtype(),
-        },
-        cache.clone(),
-    )?;
-    let mut cert = Certificate::from_cache(
-        &cert_cache,
-        &args.model,
-        &art.dtype,
-        art.storage_dtype.as_deref(),
-        art.quantized,
-    );
-    cert.verification = Some(verification_for_match(args.n, matched));
-    cert.provenance = Some(Provenance {
-        source: None,
-        license: None,
-        transform_chain: vec!["verify".to_string()],
-        scrubbed: false,
-    });
-    certificate::write_certificate(&kv_path, &cert)?;
+    cert.verification = Some(Verification::token_exact(args.n, matched));
+    certificate::write_certificate(&kv_path, &cert).with_context(|| {
+        format!(
+            "artifact was saved successfully at {} but its certificate could not be written",
+            kv_path.display()
+        )
+    })?;
     let match_count = args.n - mismatches.len();
 
     let a_text = bundle
@@ -138,24 +122,4 @@ pub fn run(args: VerifyArgs) -> Result<()> {
         );
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::verification_for_match;
-
-    #[test]
-    fn verification_for_match_records_exact_token_comparison() {
-        let passed = verification_for_match(16, true);
-        assert_eq!(passed.method, "token_exact");
-        assert!(passed.passed);
-        assert_eq!(passed.tokens, 16);
-        assert_eq!(passed.max_abs_logit_delta, 0.0);
-
-        let failed = verification_for_match(16, false);
-        assert_eq!(failed.method, "token_exact");
-        assert!(!failed.passed);
-        assert_eq!(failed.tokens, 16);
-        assert_eq!(failed.max_abs_logit_delta, 0.0);
-    }
 }
