@@ -2,7 +2,6 @@ use crate::config::Config;
 use crate::hosted::api::{ApiClient, UploadMeta};
 use crate::hosted::prefix::{content_digest, prefix_hashes};
 use crate::hosted::transfer::{HttpTransfer, Transfer};
-use crate::local::audit::prompt_state;
 use crate::local::certificate::{self, Provenance};
 use crate::local::kv_io::{self, KVArtifact};
 use anyhow::{Context, Result, bail};
@@ -131,7 +130,13 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let digest = content_digest(&artifact, &sha256);
     // Forward the sidecar's prompt state truthfully: the portal rejects public
     // uploads of stored prompts that are not marked as scrubbed.
-    let (prompt_stored, scrubbed) = prompt_state(&artifact, certificate.as_ref());
+    let (prompt_stored, scrubbed) = certificate::prompt_state(
+        artifact.prompt.is_some(),
+        artifact.tokens.is_some(),
+        certificate
+            .as_ref()
+            .and_then(|certificate| certificate.provenance.as_ref()),
+    );
 
     let meta = UploadMeta {
         name: args.name,
@@ -257,12 +262,23 @@ mod tests {
         }
     }
 
+    fn markers(artifact: &KVArtifact) -> (bool, bool) {
+        certificate::prompt_state(
+            artifact.prompt.is_some(),
+            artifact.tokens.is_some(),
+            artifact
+                .certificate
+                .as_ref()
+                .and_then(|cert| cert.provenance.as_ref()),
+        )
+    }
+
     #[test]
     fn stored_prompt_artifact_uploads_with_marker_and_scrubbed_one_sets_scrubbed() {
         let mut stored = artifact_of_kind("artifact");
         stored.prompt = Some("secret prompt".to_string());
         stored.tokens = Some(vec![1, 2, 3]);
-        let (prompt_stored, scrubbed) = prompt_state(&stored, stored.certificate.as_ref());
+        let (prompt_stored, scrubbed) = markers(&stored);
         assert!(prompt_stored);
         assert!(!scrubbed);
         let meta = UploadMeta {
@@ -277,8 +293,7 @@ mod tests {
 
         let mut scrubbed_artifact = artifact_of_kind("artifact");
         scrubbed_artifact.certificate = Some(certificate_with_provenance(true, true));
-        let (prompt_stored, scrubbed) =
-            prompt_state(&scrubbed_artifact, scrubbed_artifact.certificate.as_ref());
+        let (prompt_stored, scrubbed) = markers(&scrubbed_artifact);
         assert!(prompt_stored);
         assert!(scrubbed);
         let meta = UploadMeta {
@@ -290,6 +305,30 @@ mod tests {
         let json = serde_json::to_value(&meta).unwrap();
         assert_eq!(json["prompt_stored"], true);
         assert_eq!(json["scrubbed"], true);
+    }
+
+    #[test]
+    fn stored_sidecar_data_overrides_a_forged_scrubbed_marker() {
+        let mut artifact = artifact_of_kind("artifact");
+        artifact.prompt = Some("still stored".to_string());
+        artifact.tokens = Some(vec![7, 8, 9]);
+        artifact.certificate = Some(certificate_with_provenance(true, true));
+
+        let (prompt_stored, scrubbed) = markers(&artifact);
+        assert!(prompt_stored);
+        assert!(
+            !scrubbed,
+            "a scrubbed marker cannot override physically stored prompt data"
+        );
+        let meta = UploadMeta {
+            name: "forged-marker".to_string(),
+            prompt_stored,
+            scrubbed,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&meta).unwrap();
+        assert_eq!(json["prompt_stored"], true);
+        assert_eq!(json["scrubbed"], false);
     }
 
     #[test]

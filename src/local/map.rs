@@ -136,7 +136,7 @@ fn mapped_certificate(
         transform_chain: vec![format!("map:{source_id}->{target_id}")],
         // Mapped artifacts carry source token IDs for prefix lookups but no
         // prompt text, so the marker follows the tokens actually stored.
-        prompt_stored: !tokens.is_empty(),
+        prompt_stored: certificate::prompt_state(false, !tokens.is_empty(), None).0,
         scrubbed: false,
     });
     // No logits or continuations were measured by this transform, so no

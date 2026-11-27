@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::cli::{AuditArgs, ScrubArgs};
 use crate::local::certificate::{
-    Certificate, Provenance, ensure_output_is_not_certified, write_certificate,
+    self, Certificate, Provenance, ensure_output_is_not_certified, write_certificate,
 };
 use crate::local::kv_io::{self, KVArtifact};
 
@@ -36,24 +36,26 @@ fn finding(code: &str, message: &str) -> Finding {
 }
 
 /// Report whether prompt material is stored in the sidecar (now or earlier)
-/// and whether a provenance marker says it has been scrubbed.
+/// and whether it has genuinely been scrubbed. Observed sidecar contents win
+/// over a self-reported `scrubbed` marker.
 pub fn prompt_state(artifact: &KVArtifact, certificate: Option<&Certificate>) -> (bool, bool) {
-    let marker = certificate.and_then(|certificate| certificate.provenance.as_ref());
-    let prompt_stored = artifact.prompt.is_some()
-        || artifact.tokens.is_some()
-        || marker.is_some_and(|provenance| provenance.prompt_stored);
-    let scrubbed = marker.is_some_and(|provenance| provenance.scrubbed);
-    (prompt_stored, scrubbed)
+    certificate::prompt_state(
+        artifact.prompt.is_some(),
+        artifact.tokens.is_some(),
+        certificate.and_then(|certificate| certificate.provenance.as_ref()),
+    )
 }
 
 /// Pure, sidecar-only audit. No tensor data is read or written here.
 pub fn findings(artifact: &KVArtifact) -> Vec<Finding> {
-    let (prompt_stored, scrubbed) = prompt_state(artifact, artifact.certificate.as_ref());
-    if !prompt_stored || scrubbed {
-        return Vec::new();
-    }
-
+    let marker = artifact
+        .certificate
+        .as_ref()
+        .and_then(|certificate| certificate.provenance.as_ref());
+    let stored_now =
+        certificate::prompt_state(artifact.prompt.is_some(), artifact.tokens.is_some(), None).0;
     let mut found = Vec::new();
+
     if artifact.prompt.is_some() {
         found.push(finding(
             FINDING_SIDECAR_PROMPT_TEXT,
@@ -66,16 +68,18 @@ pub fn findings(artifact: &KVArtifact) -> Vec<Finding> {
             "sidecar stores prompt token IDs; `kvcdn scrub` removes them from a new artifact (KV tensors are unchanged)",
         ));
     }
-    if artifact
-        .certificate
-        .as_ref()
-        .and_then(|certificate| certificate.provenance.as_ref())
-        .is_some_and(|provenance| provenance.prompt_stored)
-    {
-        found.push(finding(
-            FINDING_UNSCRUBBED_MARKER,
-            "certificate provenance records prompt_stored=true without scrubbed=true",
-        ));
+    if let Some(provenance) = marker {
+        if provenance.prompt_stored && !provenance.scrubbed {
+            found.push(finding(
+                FINDING_UNSCRUBBED_MARKER,
+                "certificate provenance records prompt_stored=true without scrubbed=true",
+            ));
+        } else if provenance.scrubbed && stored_now {
+            found.push(finding(
+                FINDING_UNSCRUBBED_MARKER,
+                "certificate provenance scrubbed=true conflicts with prompt text/token IDs still stored in the sidecar",
+            ));
+        }
     }
     found
 }
@@ -92,6 +96,20 @@ pub fn run(args: AuditArgs) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => Ok(a.dev() == b.dev() && a.ino() == b.ino()),
+        _ => Ok(false),
+    }
+}
+
+#[cfg(not(unix))]
+fn same_inode(_a: &Path, _b: &Path) -> std::io::Result<bool> {
+    Ok(false)
+}
+
 /// Sidecar scrubbing: writes a new artifact, leaving the source untouched.
 pub mod scrub {
     use super::*;
@@ -102,7 +120,12 @@ pub mod scrub {
         let same_file = input == output
             || (input.exists()
                 && output.exists()
-                && std::fs::canonicalize(input)? == std::fs::canonicalize(output)?);
+                && std::fs::canonicalize(input)? == std::fs::canonicalize(output)?)
+            || same_inode(input, output)?
+            || same_inode(
+                &KVArtifact::meta_path(input),
+                &KVArtifact::meta_path(output),
+            )?;
         if same_file {
             bail!("scrub input and output must be different paths");
         }
@@ -134,6 +157,7 @@ pub mod scrub {
         written.artifact_kind = artifact.artifact_kind.clone();
         kv_io::write_meta(output, &written)?;
 
+        let (source_prompt_stored, _) = prompt_state(&artifact, artifact.certificate.as_ref());
         let mut certificate = match artifact.certificate {
             Some(certificate) => certificate,
             None => Certificate::from_layers(
@@ -151,8 +175,8 @@ pub mod scrub {
             prompt_stored: false,
             scrubbed: false,
         });
-        provenance.prompt_stored = true;
-        provenance.scrubbed = true;
+        provenance.prompt_stored = source_prompt_stored;
+        provenance.scrubbed = source_prompt_stored;
         if provenance.transform_chain.last().map(String::as_str) != Some("scrub") {
             provenance.transform_chain.push("scrub".to_string());
         }
@@ -274,6 +298,57 @@ mod tests {
     }
 
     #[test]
+    fn audit_treats_scrubbed_marker_as_non_authoritative_when_tokens_remain() {
+        let mut stored = artifact(None);
+        stored.prompt = None;
+        stored.certificate = Some(sample_certificate(
+            &make_cache(),
+            Some(sample_provenance(true)),
+        ));
+
+        // Observed sidecar data wins over the self-reported marker.
+        assert_eq!(
+            prompt_state(&stored, stored.certificate.as_ref()),
+            (true, false)
+        );
+        let found = findings(&stored);
+        let codes: Vec<&str> = found.iter().map(|f| f.code.as_str()).collect();
+        assert!(
+            codes.contains(&"sidecar_token_ids"),
+            "stored tokens must still be reported, got {codes:?}"
+        );
+        assert!(
+            codes.contains(&"unscrubbed_prompt_marker"),
+            "conflicting marker must be reported, got {codes:?}"
+        );
+        let marker = found
+            .iter()
+            .find(|f| f.code == "unscrubbed_prompt_marker")
+            .expect("marker finding");
+        assert!(
+            marker.message.to_lowercase().contains("conflict"),
+            "marker finding must explain the conflict, got {}",
+            marker.message
+        );
+    }
+
+    #[test]
+    fn audit_marker_only_scrubbed_is_clean() {
+        let mut clean = artifact(None);
+        clean.prompt = None;
+        clean.tokens = None;
+        clean.certificate = Some(sample_certificate(
+            &make_cache(),
+            Some(sample_provenance(true)),
+        ));
+        assert_eq!(
+            prompt_state(&clean, clean.certificate.as_ref()),
+            (true, true)
+        );
+        assert!(findings(&clean).is_empty());
+    }
+
+    #[test]
     fn audit_clean_artifact_has_no_findings() {
         let mut clean = artifact(None);
         clean.prompt = None;
@@ -365,6 +440,70 @@ mod tests {
             sidecar_before,
             "source sidecar must be untouched"
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scrub_refuses_hardlinked_output_without_touching_source() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("source.kv");
+        let output = dir.path().join("hardlink.kv");
+        kv_io::save_kv_with_meta(&make_cache(), &input, "test-model", None, None)?;
+        std::fs::hard_link(&input, &output)?;
+        std::fs::hard_link(
+            KVArtifact::meta_path(&input),
+            KVArtifact::meta_path(&output),
+        )?;
+
+        let tensor_before = fs::read(&input)?;
+        let sidecar_before = fs::read(KVArtifact::meta_path(&input))?;
+        let err = scrub::run(ScrubArgs {
+            input: input.to_string_lossy().to_string(),
+            output: output.to_string_lossy().to_string(),
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("different paths"),
+            "hardlinked output must be refused, got: {err}"
+        );
+        assert_eq!(fs::read(&input)?, tensor_before, "source tensors changed");
+        assert_eq!(
+            fs::read(KVArtifact::meta_path(&input))?,
+            sidecar_before,
+            "source sidecar changed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scrub_of_clean_artifact_makes_no_historical_claim() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("clean.kv");
+        let output = dir.path().join("scrubbed-clean.kv");
+        kv_io::save_kv_with_meta(&make_cache(), &input, "test-model", None, None)?;
+
+        scrub::run(ScrubArgs {
+            input: input.to_string_lossy().to_string(),
+            output: output.to_string_lossy().to_string(),
+        })?;
+
+        let scrubbed = kv_io::read_kv_metadata(&output)?;
+        let provenance = scrubbed
+            .certificate
+            .as_ref()
+            .and_then(|cert| cert.provenance.as_ref())
+            .expect("scrubbed provenance");
+        assert!(
+            !provenance.prompt_stored,
+            "a clean artifact has no prompt history to report"
+        );
+        assert!(!provenance.scrubbed);
+        assert_eq!(
+            provenance.transform_chain.last().map(String::as_str),
+            Some("scrub")
+        );
+        assert!(findings(&scrubbed).is_empty());
         Ok(())
     }
 

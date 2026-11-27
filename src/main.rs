@@ -303,13 +303,15 @@ mod tests {
             "audit should report the missing input, got: {err}"
         );
 
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("scrubbed.kv");
         let scrub = Cli::try_parse_from([
             "kvcdn",
             "scrub",
             "--input",
             "missing-scrub-input.kv",
             "--output",
-            "scrubbed.kv",
+            &output.to_string_lossy(),
         ])
         .unwrap();
         assert_eq!(command_name(&scrub), "scrub");
