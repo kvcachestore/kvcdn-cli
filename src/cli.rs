@@ -181,6 +181,43 @@ mod tests {
     }
 
     #[test]
+    fn upload_args_parse_lineage_flags() {
+        let args = UploadArgs::try_parse_from([
+            "kvcdn",
+            "context.kv",
+            "--name",
+            "derived-context",
+            "--parent",
+            "parent-123",
+            "--transform",
+            "quantize:I8",
+            "--source",
+            "source-model",
+            "--license",
+            "Apache-2.0",
+        ])
+        .unwrap();
+        let debug = format!("{args:?}");
+        for expected in ["parent-123", "quantize:I8", "source-model", "Apache-2.0"] {
+            assert!(debug.contains(expected), "missing {expected} in {debug}");
+        }
+
+        let plain = UploadArgs::try_parse_from(["kvcdn", "context.kv", "--name", "plain"]).unwrap();
+        let debug = format!("{plain:?}");
+        for unexpected in [
+            "parent: Some",
+            "transform: Some",
+            "source: Some",
+            "license: Some",
+        ] {
+            assert!(
+                !debug.contains(unexpected),
+                "unexpected {unexpected} in {debug}"
+            );
+        }
+    }
+
+    #[test]
     fn search_args_parse() {
         let args = SearchArgs::try_parse_from([
             "kvcdn",
@@ -271,7 +308,7 @@ pub enum ApiKeyCommand {
 }
 
 /// Upload a KV artifact to the hosted KVCDN endpoint.
-#[derive(Parser)]
+#[derive(Parser, Debug)]
 pub struct UploadArgs {
     /// Path to the KV artifact file produced by `kvcdn verify` or `kvcdn quant`.
     pub path: String,
@@ -299,6 +336,18 @@ pub struct UploadArgs {
     /// Organization slug to upload under. Defaults to the configured default org.
     #[arg(long)]
     pub org: Option<String>,
+    /// Artifact ID this context was derived from; marks the upload as a derivative.
+    #[arg(long)]
+    pub parent: Option<String>,
+    /// Description of the transform that produced this context (e.g. `quantize:I8`).
+    #[arg(long)]
+    pub transform: Option<String>,
+    /// Source model or dataset recorded in the certificate's provenance.
+    #[arg(long)]
+    pub source: Option<String>,
+    /// License recorded in the certificate's provenance.
+    #[arg(long)]
+    pub license: Option<String>,
 }
 
 /// Delete a remote KV artifact from the hosted KVCDN endpoint.
