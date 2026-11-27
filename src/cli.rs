@@ -163,6 +163,23 @@ pub struct QuantArgs {
     pub device: Option<candle_core::Device>,
 }
 
+/// Experimental: map a saved KV artifact into another same-family model.
+#[derive(Parser)]
+pub struct MapArgs {
+    /// Path to the source KV artifact.
+    #[arg(long)]
+    pub input: String,
+    /// Path to write the mapped KV artifact.
+    #[arg(long)]
+    pub output: String,
+    /// Hugging Face model identifier of the target model.
+    #[arg(long)]
+    pub target_model: String,
+    /// Acknowledge that cross-model mapping is experimental and unverified.
+    #[arg(long)]
+    pub experimental: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +293,37 @@ mod tests {
         assert!(!args.hosted);
         assert_eq!(args.tree, None);
         assert_eq!(args.tree_tokens, 32);
+    }
+
+    #[test]
+    fn map_args_require_experimental_opt_in() {
+        let args = MapArgs::try_parse_from([
+            "kvcdn",
+            "--input",
+            "source.kv",
+            "--output",
+            "mapped.kv",
+            "--target-model",
+            "Qwen/Qwen3-0.6B",
+            "--experimental",
+        ])
+        .unwrap();
+        assert_eq!(args.input, "source.kv");
+        assert_eq!(args.output, "mapped.kv");
+        assert_eq!(args.target_model, "Qwen/Qwen3-0.6B");
+        assert!(args.experimental);
+
+        let without_opt_in = MapArgs::try_parse_from([
+            "kvcdn",
+            "--input",
+            "source.kv",
+            "--output",
+            "mapped.kv",
+            "--target-model",
+            "Qwen/Qwen3-0.6B",
+        ])
+        .unwrap();
+        assert!(!without_opt_in.experimental);
     }
 }
 

@@ -1,7 +1,7 @@
-use candle_core::{Result, Tensor};
+use candle_core::{DType, Result, Tensor};
 
 use crate::models::cache::{Cache, CacheLayout};
-use crate::models::rope::RopeConfig;
+use crate::models::rope::{Rope, RopeConfig, RotaryEmbedding};
 
 /// Abstraction over a cross-model KV-cache mapper.
 ///
@@ -164,6 +164,129 @@ impl KVMapper for PassthroughMapper {
     }
 }
 
+/// Experimental same-family mapper that removes source RoPE from keys and
+/// re-applies target RoPE. Values are copied unchanged.
+///
+/// RoPE is stripped and re-applied over the full sequence in one operation:
+/// `positions` must be a contiguous 0..seq_len range, matching the offset-based
+/// `RotaryEmbedding::strip`/`apply` API. Cross-model compatibility is unproven.
+#[derive(Debug, Clone)]
+pub struct SameFamilyRoPEMapper {
+    source: CacheLayout,
+    target: CacheLayout,
+    source_rope: RopeConfig,
+    target_rope: RopeConfig,
+    source_id: String,
+    target_id: String,
+}
+
+impl SameFamilyRoPEMapper {
+    pub fn new(
+        source: CacheLayout,
+        target: CacheLayout,
+        source_rope: RopeConfig,
+        target_rope: RopeConfig,
+        source_id: impl Into<String>,
+        target_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            source,
+            target,
+            source_rope,
+            target_rope,
+            source_id: source_id.into(),
+            target_id: target_id.into(),
+        }
+    }
+}
+
+impl KVMapper for SameFamilyRoPEMapper {
+    fn source_model_id(&self) -> &str {
+        &self.source_id
+    }
+
+    fn target_model_id(&self) -> &str {
+        &self.target_id
+    }
+
+    fn source_layout(&self) -> CacheLayout {
+        self.source
+    }
+
+    fn target_layout(&self) -> CacheLayout {
+        self.target
+    }
+
+    fn rope_configs(&self) -> Option<(RopeConfig, RopeConfig)> {
+        Some((self.source_rope, self.target_rope))
+    }
+
+    fn map(&self, source: &Cache, positions: &Tensor) -> Result<Cache> {
+        if !source.layout.kv_is_matched(&self.target) {
+            candle_core::bail!(
+                "same-family mapper requires matched KV: source {:?} vs target {:?}",
+                source.layout,
+                self.target
+            );
+        }
+        let (first_k, _) = source
+            .layers
+            .first()
+            .ok_or_else(|| candle_core::Error::Msg("source cache has no layers".to_string()))?;
+        let dtype = first_k.dtype();
+        if !matches!(dtype, DType::F32 | DType::F16) {
+            candle_core::bail!(
+                "same-family mapper unsupported dtype {dtype:?}: only F32 and F16 KV tensors are supported"
+            );
+        }
+
+        let seq_len = positions.dim(0)?;
+        let source_seq_len = first_k.dim(2)?;
+        if seq_len != source_seq_len {
+            candle_core::bail!(
+                "positions length {seq_len} does not match source sequence length {source_seq_len}"
+            );
+        }
+
+        let device = source.device();
+        let source_rope = RotaryEmbedding::from_config(&self.source_rope, seq_len, dtype, &device)?;
+        let target_rope = RotaryEmbedding::from_config(&self.target_rope, seq_len, dtype, &device)?;
+
+        let layers = source
+            .layers
+            .iter()
+            .take(self.target.num_layers)
+            .map(|(k, v)| {
+                // Keys carry RoPE; values do not. Strip with the source config
+                // and re-apply with the target config at the same positions.
+                let k = source_rope.strip(k, 0)?;
+                let k = target_rope.apply(&k, 0)?;
+                let v = v.clone();
+                // Candle requires tensor dtype to match the declared layout.
+                let k = if dtype == self.target.dtype {
+                    k
+                } else {
+                    k.to_dtype(self.target.dtype)?
+                };
+                let v = if dtype == self.target.dtype {
+                    v
+                } else {
+                    v.to_dtype(self.target.dtype)?
+                };
+                Ok((k, v))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if layers.len() != self.target.num_layers {
+            candle_core::bail!(
+                "same-family mapper layer count mismatch: source has {} layers, target wants {}",
+                source.layers.len(),
+                self.target.num_layers
+            );
+        }
+        Cache::new(self.target, layers)
+    }
+}
+
 /// Registry of mappers keyed by (source_id, target_id).
 #[derive(Default)]
 pub struct MapperRegistry {
@@ -270,7 +393,6 @@ mod tests {
 
     #[test]
     fn registry_get_returns_registered_mapper() {
-        let device = Device::Cpu;
         let layout = CacheLayout {
             num_layers: 1,
             num_kv_heads: 2,
@@ -282,5 +404,156 @@ mod tests {
         registry.register(mapper);
         assert!(registry.get("qwen3-14b", "qwen3-32b").is_some());
         assert!(registry.get("qwen3-32b", "qwen3-14b").is_none());
+    }
+
+    fn test_rope_config() -> RopeConfig {
+        RopeConfig {
+            head_dim: 8,
+            rope_theta: 10_000.0,
+            rope_scaling: None,
+        }
+    }
+
+    fn random_cache(
+        device: &Device,
+        layers: usize,
+        heads: usize,
+        dim: usize,
+        seq_len: usize,
+        dtype: DType,
+    ) -> Cache {
+        let layout = CacheLayout {
+            num_layers: layers,
+            num_kv_heads: heads,
+            head_dim: dim,
+            dtype,
+        };
+        let layer_tensors = (0..layers)
+            .map(|_| {
+                let k = Tensor::randn(0f32, 1f32, (1, heads, seq_len, dim), device).unwrap();
+                let v = Tensor::randn(0f32, 1f32, (1, heads, seq_len, dim), device).unwrap();
+                if dtype == DType::F32 {
+                    (k, v)
+                } else {
+                    (k.to_dtype(dtype).unwrap(), v.to_dtype(dtype).unwrap())
+                }
+            })
+            .collect();
+        Cache::new(layout, layer_tensors).unwrap()
+    }
+
+    #[test]
+    fn same_family_mapper_rejects_unmatched_kv() {
+        let device = Device::Cpu;
+        let rope = test_rope_config();
+        let source = CacheLayout {
+            num_layers: 2,
+            num_kv_heads: 4,
+            head_dim: 8,
+            dtype: DType::F32,
+        };
+        let head_count_mismatch = CacheLayout {
+            num_layers: 2,
+            num_kv_heads: 2,
+            head_dim: 8,
+            dtype: DType::F32,
+        };
+        let head_dim_mismatch = CacheLayout {
+            num_layers: 2,
+            num_kv_heads: 4,
+            head_dim: 16,
+            dtype: DType::F32,
+        };
+        let cache = random_cache(&device, 2, 4, 8, 3, DType::F32);
+        let positions = Tensor::arange(0u32, 3u32, &device).unwrap();
+
+        for target in [head_count_mismatch, head_dim_mismatch] {
+            let mapper =
+                SameFamilyRoPEMapper::new(source, target, rope, rope, "src-model", "tgt-model");
+            let err = mapper.map(&cache, &positions).unwrap_err();
+            assert!(
+                err.to_string().contains("matched KV"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rope_roundtrip_preserves_cache() {
+        let device = Device::Cpu;
+        let layout = CacheLayout {
+            num_layers: 2,
+            num_kv_heads: 3,
+            head_dim: 8,
+            dtype: DType::F32,
+        };
+        let cache = random_cache(&device, 2, 3, 8, 5, DType::F32);
+        let rope = test_rope_config();
+        let mapper = SameFamilyRoPEMapper::new(layout, layout, rope, rope, "src", "tgt");
+        let positions = Tensor::arange(0u32, 5u32, &device).unwrap();
+        let mapped = mapper.map(&cache, &positions).unwrap();
+
+        assert_eq!(mapped.num_layers(), cache.num_layers());
+        assert_eq!(mapped.layout, layout);
+        for (original, result) in cache.layers.iter().zip(mapped.layers.iter()) {
+            for (before, after) in [(&original.0, &result.0), (&original.1, &result.1)] {
+                let diff = (before - after)
+                    .unwrap()
+                    .abs()
+                    .unwrap()
+                    .max_all()
+                    .unwrap()
+                    .to_scalar::<f32>()
+                    .unwrap();
+                assert!(diff < 1e-4, "roundtrip diff too large: {diff}");
+            }
+        }
+    }
+
+    #[test]
+    fn registry_resolves_same_family_mapper() {
+        let layout = CacheLayout {
+            num_layers: 1,
+            num_kv_heads: 2,
+            head_dim: 4,
+            dtype: DType::F32,
+        };
+        let rope = RopeConfig {
+            head_dim: 4,
+            ..test_rope_config()
+        };
+        let mapper = Box::new(SameFamilyRoPEMapper::new(
+            layout, layout, rope, rope, "src", "tgt",
+        ));
+        let mut registry = MapperRegistry::new();
+        registry.register(mapper);
+
+        let resolved = registry
+            .get("src", "tgt")
+            .expect("same-family mapper should resolve for the registered pair");
+        assert_eq!(resolved.source_model_id(), "src");
+        assert_eq!(resolved.target_model_id(), "tgt");
+        assert!(registry.get("tgt", "src").is_none());
+    }
+
+    #[test]
+    fn same_family_mapper_rejects_unsupported_dtype() {
+        let device = Device::Cpu;
+        let layout = CacheLayout {
+            num_layers: 1,
+            num_kv_heads: 2,
+            head_dim: 8,
+            dtype: DType::BF16,
+        };
+        let cache = random_cache(&device, 1, 2, 8, 3, DType::BF16);
+        let rope = test_rope_config();
+        let mapper = SameFamilyRoPEMapper::new(layout, layout, rope, rope, "src", "tgt");
+        let positions = Tensor::arange(0u32, 3u32, &device).unwrap();
+
+        let err = mapper.map(&cache, &positions).unwrap_err();
+        assert!(
+            err.to_string().contains("unsupported dtype"),
+            "unexpected error: {err}"
+        );
     }
 }
