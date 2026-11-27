@@ -7,13 +7,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::QuantArgs;
 use crate::core::output::{ensure_kv_extension, resolve_output_path};
+use crate::local::certificate::{self, Certificate, Provenance, Verification};
 use crate::local::continuation::generate;
 use crate::local::kv_io;
 use crate::local::kv_quant::quantize_kv;
 use crate::local::prefill::prefill;
 use crate::local::tokenize::{context_of_length, encode};
-use crate::models::KVCache;
 use crate::models::engine::{load_model, load_model_on, resolve_revision};
+use crate::models::{Cache, CacheLayout, KVCache};
+
+fn quant_verification(max_abs_logit_delta: f64, verify_result: &str) -> Verification {
+    Verification {
+        method: "logits".to_string(),
+        passed: verify_result == "Match",
+        // No token count is supplied to this helper; do not invent one.
+        tokens: 0,
+        max_abs_logit_delta,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct QuantEvent {
@@ -288,6 +299,36 @@ pub fn run(args: QuantArgs) -> Result<()> {
         }
     }
 
+    let (q_cache_loaded, _) = kv_io::load_kv(output_path, &bundle.device)?;
+    let (k, _) = q_cache_loaded
+        .first()
+        .context("quantized KV cache has no layers")?;
+    let (_, num_kv_heads, _, head_dim) = k.dims4()?;
+    let cert_cache = Cache::new(
+        CacheLayout {
+            num_layers: q_cache_loaded.len(),
+            num_kv_heads,
+            head_dim,
+            dtype: k.dtype(),
+        },
+        q_cache_loaded,
+    )?;
+    let mut cert = Certificate::from_cache(
+        &cert_cache,
+        &args.model,
+        &q_art.dtype,
+        q_art.storage_dtype.as_deref(),
+        q_art.quantized,
+    );
+    cert.verification = Some(quant_verification(err as f64, &verify_result));
+    cert.provenance = Some(Provenance {
+        source: None,
+        license: None,
+        transform_chain: vec!["quant".to_string()],
+        scrubbed: false,
+    });
+    certificate::write_certificate(output_path, &cert)?;
+
     let event = QuantEvent {
         input_path: input_path.to_string_lossy().to_string(),
         output_path: output_path.to_string_lossy().to_string(),
@@ -492,5 +533,23 @@ mod tests {
         assert_eq!(result.q_art.storage_dtype.as_deref(), Some("U8"));
         assert_eq!(result.event.target_dtype, "I8");
         Ok(())
+    }
+
+    #[test]
+    fn quant_verification_only_passes_on_match() {
+        let matched = quant_verification(0.01, "Match");
+        assert_eq!(matched.method, "logits");
+        assert!(matched.passed);
+        assert_eq!(matched.max_abs_logit_delta, 0.01);
+
+        for result in ["Mismatch", "Skipped"] {
+            let verification = quant_verification(0.01, result);
+            assert_eq!(verification.method, "logits");
+            assert!(
+                !verification.passed,
+                "{result} must not be recorded as a pass"
+            );
+            assert_eq!(verification.max_abs_logit_delta, 0.01);
+        }
     }
 }
