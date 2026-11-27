@@ -210,7 +210,7 @@ fn transformed_certificate(
     artifact: &KVArtifact,
     base_certificate: Option<&Certificate>,
     transform: &str,
-    tokens: &[u32],
+    prompt_stored: bool,
 ) -> Result<Certificate> {
     let mut certificate = Certificate::from_layers(
         cache,
@@ -229,8 +229,9 @@ fn transformed_certificate(
         source: None,
         license: None,
         transform_chain: vec![transform.to_string()],
-        // A delta stores no token IDs; apply restores the base's tokens.
-        prompt_stored: !tokens.is_empty(),
+        // Deltas store neither prompt text nor token IDs; apply restores the
+        // base's sidecar, which may contain prompt text without token IDs.
+        prompt_stored,
         scrubbed: false,
     });
     Ok(certificate)
@@ -302,7 +303,7 @@ pub fn run<P: AsRef<Path>, Q: AsRef<Path>, R: AsRef<Path>>(
         &artifact,
         base_certificate.as_ref(),
         "delta",
-        &[],
+        certificate::prompt_state(false, false, None).0,
     )?;
     write_certificate(out_path, &certificate)?;
 
@@ -385,12 +386,18 @@ pub fn apply<P: AsRef<Path>, Q: AsRef<Path>, R: AsRef<Path>>(
         base_artifact.tokens.clone(),
     )?;
 
+    let applied_prompt_stored = certificate::prompt_state(
+        base_artifact.prompt.is_some(),
+        !base_artifact.tokens.as_deref().unwrap_or(&[]).is_empty(),
+        None,
+    )
+    .0;
     let certificate = transformed_certificate(
         &applied_cache,
         &artifact,
         base_certificate.as_ref(),
         "apply",
-        artifact.tokens.as_deref().unwrap_or(&[]),
+        applied_prompt_stored,
     )?;
     write_certificate(out_path, &certificate)?;
 
@@ -610,6 +617,43 @@ mod tests {
                 "layer {i} value tensors differ after delta apply"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn apply_marks_prompt_only_base_as_storing_prompt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base_path = dir.path().join("prompt_only_base.kv");
+        let target_path = dir.path().join("prompt_only_target.kv");
+        let delta_path = dir.path().join("prompt_only_delta.kv");
+        let applied_path = dir.path().join("prompt_only_applied.kv");
+        let base = deterministic_cache(1, 4, 2, 4, 0.0);
+        let target = deterministic_cache(1, 4, 2, 4, 8.0);
+        save_kv_with_meta(
+            &base,
+            &base_path,
+            "test-model",
+            Some("prompt text only".to_string()),
+            None,
+        )?;
+        save_kv_with_meta(&target, &target_path, "test-model", None, None)?;
+
+        run(&base_path, &target_path, &delta_path)?;
+        apply(&base_path, &delta_path, &applied_path)?;
+
+        let (_, applied_artifact) = load_kv(&applied_path, &Device::Cpu)?;
+        assert_eq!(applied_artifact.prompt.as_deref(), Some("prompt text only"));
+        assert_eq!(applied_artifact.tokens, None);
+        let provenance = applied_artifact
+            .certificate
+            .as_ref()
+            .and_then(|cert| cert.provenance.as_ref())
+            .expect("apply provenance");
+        assert!(
+            provenance.prompt_stored,
+            "restoring prompt text must set prompt_stored even without token IDs"
+        );
+        assert!(!provenance.scrubbed);
         Ok(())
     }
 

@@ -97,6 +97,22 @@ pub struct Provenance {
     pub scrubbed: bool,
 }
 
+/// Derive the effective sidecar prompt state from *observed* sidecar contents
+/// plus the provenance claim. Observed data is authoritative: a self-reported
+/// `scrubbed` marker cannot hide prompt text or token IDs still present in the
+/// sidecar.
+pub fn prompt_state(
+    has_prompt: bool,
+    has_tokens: bool,
+    provenance: Option<&Provenance>,
+) -> (bool, bool) {
+    let stored_now = has_prompt || has_tokens;
+    (
+        stored_now || provenance.is_some_and(|provenance| provenance.prompt_stored),
+        !stored_now && provenance.is_some_and(|provenance| provenance.scrubbed),
+    )
+}
+
 impl Certificate {
     /// Build a minimal certificate from raw KV layers, deriving the layout
     /// from the first layer's tensor dims. Optional sections are left unset
@@ -206,7 +222,7 @@ mod tests {
 
     use super::{
         CERTIFICATE_SCHEMA, Certificate, KvLayout, Provenance, RopeCertificate, Verification,
-        read_certificate, write_certificate,
+        prompt_state, read_certificate, write_certificate,
     };
     use crate::local::kv_io::{self, KVArtifact, QuantDtype};
     use crate::local::kv_quant;
@@ -317,6 +333,22 @@ mod tests {
             err.to_string().contains("no artifact"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn prompt_state_observed_data_overrides_scrubbed_claim() {
+        let marker = Provenance {
+            source: None,
+            license: None,
+            transform_chain: Vec::new(),
+            prompt_stored: true,
+            scrubbed: true,
+        };
+        assert_eq!(prompt_state(true, false, Some(&marker)), (true, false));
+        assert_eq!(prompt_state(false, true, Some(&marker)), (true, false));
+        assert_eq!(prompt_state(false, false, Some(&marker)), (true, true));
+        assert_eq!(prompt_state(false, false, None), (false, false));
+        assert_eq!(prompt_state(true, true, None), (true, false));
     }
 
     #[test]
