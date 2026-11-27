@@ -12,7 +12,7 @@ use crate::local::continuation::generate;
 use crate::local::kv_io;
 use crate::local::kv_quant::quantize_kv;
 use crate::local::prefill::prefill;
-use crate::local::tokenize::{context_of_length, encode};
+use crate::local::tokenize::{context_of_length, encode, encode_for_cache};
 use crate::models::KVCache;
 use crate::models::engine::{load_model, load_model_on, resolve_revision};
 
@@ -219,7 +219,8 @@ pub fn run(args: QuantArgs) -> Result<()> {
     let (ctx_tokens, prompt) = if let Some(path) = &args.context_file {
         let text =
             fs::read_to_string(path).with_context(|| format!("reading context file {path:?}"))?;
-        (encode(&bundle.tokenizer, &text, true)?, Some(text))
+        // Cache-side encoding must match hosted prefix search exactly.
+        (encode_for_cache(&bundle.tokenizer, &text)?, Some(text))
     } else {
         (
             context_of_length(&bundle.tokenizer, args.context_tokens)?,

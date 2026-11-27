@@ -1,21 +1,8 @@
 use crate::config::Config;
 use crate::core::common::format_size;
 use crate::hosted::api::{ApiClient, ArtifactMeta};
+use crate::hosted::status::verification_status;
 use anyhow::{Context, Result};
-
-fn verification_status(artifact: &ArtifactMeta) -> &'static str {
-    let Some(certificate) = artifact.certificate.as_ref() else {
-        return "no cert";
-    };
-    match certificate
-        .verification
-        .as_ref()
-        .map(|verification| verification.passed)
-    {
-        Some(true) => "verified",
-        Some(false) | None => "unverified",
-    }
-}
 
 pub fn run(args: crate::cli::ListArgs) -> Result<()> {
     let cfg = Config::load(
