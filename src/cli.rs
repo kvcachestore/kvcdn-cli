@@ -296,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn map_args_require_experimental_opt_in() {
+    fn map_args_parse() {
         let args = MapArgs::try_parse_from([
             "kvcdn",
             "--input",
