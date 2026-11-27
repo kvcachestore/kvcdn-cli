@@ -40,19 +40,6 @@ fn validate_source_artifact(artifact: &KVArtifact) -> Result<()> {
     Ok(())
 }
 
-/// Refuse to overwrite an artifact that already carries a verification claim:
-/// saving mapped tensors would leave the old certificate attached to new data
-/// if writing the replacement certificate failed.
-fn ensure_output_is_not_certified(path: &Path) -> Result<()> {
-    if certificate::read_certificate(path)?.is_some() {
-        bail!(
-            "refusing to overwrite already certified artifact at {}; use a new output path or scrub its certificate first",
-            path.display()
-        );
-    }
-    Ok(())
-}
-
 /// Read the source RoPE config through `read_certificate` so schema and
 /// sidecar validation are applied before the config is trusted.
 fn source_rope_from_certificate(path: &Path) -> Result<Option<RopeConfig>> {
@@ -164,7 +151,7 @@ pub fn run(args: MapArgs) -> Result<()> {
          until `kvcdn verify` succeeds."
     );
 
-    ensure_output_is_not_certified(Path::new(&args.output))?;
+    certificate::ensure_output_is_not_certified(Path::new(&args.output))?;
 
     let device = Device::Cpu;
     let (layers, artifact) = kv_io::load_kv(&args.input, &device)?;
@@ -494,7 +481,7 @@ mod tests {
         cert.verification = Some(certificate::Verification::token_exact(16, true));
         certificate::write_certificate(&output, &cert)?;
 
-        let err = ensure_output_is_not_certified(&output).unwrap_err();
+        let err = certificate::ensure_output_is_not_certified(&output).unwrap_err();
         let message = err.to_string();
         assert!(
             message.contains("already certified"),
@@ -511,9 +498,9 @@ mod tests {
     fn ensure_output_is_not_certified_allows_uncertified_output() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let output = dir.path().join("mapped.kv");
-        ensure_output_is_not_certified(&output)?;
+        certificate::ensure_output_is_not_certified(&output)?;
         kv_io::save_kv_with_meta(&sample_cache(), &output, "source-model", None, None)?;
-        ensure_output_is_not_certified(&output)?;
+        certificate::ensure_output_is_not_certified(&output)?;
         Ok(())
     }
 
