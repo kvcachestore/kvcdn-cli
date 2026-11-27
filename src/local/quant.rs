@@ -35,6 +35,7 @@ fn quant_certificate(
         source: None,
         license: None,
         transform_chain: vec!["quant".to_string()],
+        prompt_stored: art.prompt.is_some() || art.tokens.is_some(),
         scrubbed: false,
     });
     Ok(cert)

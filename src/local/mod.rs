@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod benchmark;
 pub mod certificate;
 pub mod continuation;
