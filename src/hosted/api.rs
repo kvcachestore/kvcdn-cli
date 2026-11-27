@@ -1,11 +1,12 @@
 use crate::config::Config;
 use crate::hosted::credential_store::{CredentialStore, Credentials, FileCredentialStore};
 use crate::hosted::token_store::Tokens;
+use crate::local::certificate::Certificate;
 use anyhow::{Context, Result, anyhow};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UploadMeta {
     pub name: String,
     pub size_bytes: u64,
@@ -16,6 +17,20 @@ pub struct UploadMeta {
     pub num_layers: usize,
     pub quantized: bool,
     pub visibility: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<Certificate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_artifact_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_512: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +59,8 @@ pub struct ArtifactMeta {
     pub visibility: String,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<Certificate>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -86,6 +103,9 @@ pub struct UploadInitResponse {
     /// The production API returns `url`; older backends returned `upload_url`.
     #[serde(alias = "url")]
     pub upload_url: String,
+    /// Set by backends that deduplicated the upload; absent on older backends.
+    #[serde(default)]
+    pub deduplicated: bool,
 }
 
 /// Request body for `POST /api/v1/artifacts/upload-url`. The portal reads the
@@ -110,6 +130,20 @@ struct UploadExtraMetadata<'a> {
     storage_dtype: Option<&'a str>,
     num_layers: usize,
     quantized: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    certificate: Option<&'a Certificate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_artifact_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_digest: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix_64: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix_256: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix_512: Option<&'a str>,
 }
 
 impl<'a> From<&'a UploadMeta> for UploadInitRequest<'a> {
@@ -127,6 +161,13 @@ impl<'a> From<&'a UploadMeta> for UploadInitRequest<'a> {
                 storage_dtype: meta.storage_dtype.as_deref(),
                 num_layers: meta.num_layers,
                 quantized: meta.quantized,
+                certificate: meta.certificate.as_ref(),
+                parent_artifact_id: meta.parent_artifact_id.as_deref(),
+                artifact_kind: meta.artifact_kind.as_deref(),
+                content_digest: meta.content_digest.as_deref(),
+                prefix_64: meta.prefix_64.as_deref(),
+                prefix_256: meta.prefix_256.as_deref(),
+                prefix_512: meta.prefix_512.as_deref(),
             },
         }
     }
@@ -433,6 +474,7 @@ mod tests {
             num_layers: 28,
             quantized: false,
             visibility: "private".to_string(),
+            ..Default::default()
         };
         let resp = client.init_upload(&meta).unwrap();
 
@@ -476,6 +518,7 @@ mod tests {
             num_layers: 28,
             quantized: false,
             visibility: "private".to_string(),
+            ..Default::default()
         };
         let resp = client.init_upload(&meta).unwrap();
         assert_eq!(resp.artifact_id, "artifact-1");
@@ -668,6 +711,106 @@ mod tests {
         assert_eq!(resp.download_url, "https://example.com/download");
     }
 
+    fn base_upload_meta_json() -> serde_json::Value {
+        serde_json::json!({
+            "name": "cert-model",
+            "size_bytes": 100,
+            "sha256": "deadbeef".repeat(8),
+            "dtype": "F16",
+            "storage_dtype": "F16",
+            "num_tokens": 32,
+            "num_layers": 28,
+            "quantized": false,
+            "visibility": "private"
+        })
+    }
+
+    fn sample_certificate_json() -> serde_json::Value {
+        serde_json::json!({
+            "schema": 1,
+            "model_name": "cert-model",
+            "kv_layout": {"num_layers": 28, "num_kv_heads": 4, "head_dim": 128},
+            "dtype": "F16",
+            "quantized": false,
+            "verification": {
+                "method": "token_exact",
+                "passed": true,
+                "tokens": 32,
+                "max_abs_logit_delta": 0.0
+            },
+            "provenance": {
+                "source": "source-model",
+                "license": "Apache-2.0",
+                "transform_chain": [],
+                "scrubbed": false
+            }
+        })
+    }
+
+    #[test]
+    fn certificate_in_upload_serializes_inside_metadata_and_omits_when_absent() {
+        let mut with_cert = base_upload_meta_json();
+        with_cert["certificate"] = sample_certificate_json();
+        let meta: UploadMeta = serde_json::from_value(with_cert).unwrap();
+
+        let meta_value = serde_json::to_value(&meta).unwrap();
+        assert_eq!(meta_value["certificate"]["model_name"], "cert-model");
+        assert_eq!(meta_value["certificate"]["verification"]["passed"], true);
+
+        let request = serde_json::to_value(UploadInitRequest::from(&meta)).unwrap();
+        assert_eq!(request["metadata"]["certificate"]["schema"], 1);
+        assert_eq!(request["metadata"]["certificate"]["quantized"], false);
+        assert_eq!(
+            request["metadata"]["certificate"]["provenance"]["license"],
+            "Apache-2.0"
+        );
+
+        let without: UploadMeta = serde_json::from_value(base_upload_meta_json()).unwrap();
+        let meta_value = serde_json::to_value(&without).unwrap();
+        assert!(meta_value.get("certificate").is_none());
+        let request = serde_json::to_value(UploadInitRequest::from(&without)).unwrap();
+        assert!(request["metadata"].get("certificate").is_none());
+    }
+
+    #[test]
+    fn certificate_in_upload_serializes_lineage_and_prefix_fields() {
+        let mut with_fields = base_upload_meta_json();
+        with_fields["parent_artifact_id"] = serde_json::json!("parent-1");
+        with_fields["artifact_kind"] = serde_json::json!("derived");
+        with_fields["content_digest"] = serde_json::json!("ab".repeat(32));
+        with_fields["prefix_64"] = serde_json::json!("64".repeat(32));
+        with_fields["prefix_256"] = serde_json::json!("25".repeat(32));
+        with_fields["prefix_512"] = serde_json::json!("51".repeat(32));
+        let meta: UploadMeta = serde_json::from_value(with_fields).unwrap();
+
+        let request = serde_json::to_value(UploadInitRequest::from(&meta)).unwrap();
+        let metadata = &request["metadata"];
+        assert_eq!(metadata["parent_artifact_id"], "parent-1");
+        assert_eq!(metadata["artifact_kind"], "derived");
+        assert_eq!(metadata["content_digest"], "ab".repeat(32));
+        assert_eq!(metadata["prefix_64"], "64".repeat(32));
+        assert_eq!(metadata["prefix_256"], "25".repeat(32));
+        assert_eq!(metadata["prefix_512"], "51".repeat(32));
+    }
+
+    #[test]
+    fn certificate_in_upload_deduplicated_defaults_to_false() {
+        let legacy: UploadInitResponse = serde_json::from_value(serde_json::json!({
+            "artifact_id": "a1",
+            "upload_url": "https://example.com/upload"
+        }))
+        .unwrap();
+        assert!(!legacy.deduplicated);
+
+        let deduplicated: UploadInitResponse = serde_json::from_value(serde_json::json!({
+            "artifact_id": "a1",
+            "url": "https://example.com/upload",
+            "deduplicated": true
+        }))
+        .unwrap();
+        assert!(deduplicated.deduplicated);
+    }
+
     #[test]
     fn api_client_full_remote_round_trip_with_api_key() {
         let mut server = mockito::Server::new();
@@ -732,6 +875,7 @@ mod tests {
             num_layers: 1,
             quantized: false,
             visibility: "private".to_string(),
+            ..Default::default()
         };
         let init = client.init_upload(&meta).unwrap();
         assert_eq!(init.artifact_id, "rt1");
