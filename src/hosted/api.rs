@@ -101,7 +101,8 @@ pub struct DownloadInitResponse {
 pub struct UploadInitResponse {
     pub artifact_id: String,
     /// The production API returns `url`; older backends returned `upload_url`.
-    #[serde(alias = "url")]
+    /// Dedup-only responses may omit it entirely.
+    #[serde(alias = "url", default)]
     pub upload_url: String,
     /// Set by backends that deduplicated the upload; absent on older backends.
     #[serde(default)]
@@ -809,6 +810,18 @@ mod tests {
         }))
         .unwrap();
         assert!(deduplicated.deduplicated);
+    }
+
+    #[test]
+    fn upload_init_response_accepts_dedup_without_url() {
+        let dedup_only: UploadInitResponse = serde_json::from_value(serde_json::json!({
+            "artifact_id": "x",
+            "deduplicated": true
+        }))
+        .unwrap();
+        assert_eq!(dedup_only.artifact_id, "x");
+        assert!(dedup_only.deduplicated);
+        assert_eq!(dedup_only.upload_url, "");
     }
 
     #[test]

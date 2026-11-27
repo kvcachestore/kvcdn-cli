@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::hosted::api::{ApiClient, UploadMeta};
+use crate::hosted::prefix::{content_digest, prefix_hashes};
 use crate::hosted::transfer::{HttpTransfer, Transfer};
 use crate::local::certificate::{self, Provenance};
 use crate::local::kv_io;
@@ -8,42 +9,35 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PrefixHashes {
-    prefix_64: Option<String>,
-    prefix_256: Option<String>,
-    prefix_512: Option<String>,
-}
-
-fn token_digest(tokens: &[u32]) -> String {
-    let mut hasher = Sha256::new();
-    for token in tokens {
-        hasher.update(token.to_le_bytes());
+/// Lineage/provenance flags cannot be attached to an already existing
+/// artifact. Returns the warning text when a deduplicated upload would
+/// otherwise silently drop them.
+pub(crate) fn ignored_lineage_flags_warning(
+    parent: Option<&str>,
+    transform: Option<&str>,
+    source: Option<&str>,
+    license: Option<&str>,
+) -> Option<String> {
+    let mut supplied = Vec::new();
+    for (flag, value) in [
+        ("--parent", parent),
+        ("--transform", transform),
+        ("--source", source),
+        ("--license", license),
+    ] {
+        if value.is_some() {
+            supplied.push(flag);
+        }
     }
-    hex::encode(hasher.finalize())
-}
-
-fn prefix_hashes(tokens: &[u32]) -> PrefixHashes {
-    if tokens.is_empty() {
-        return PrefixHashes {
-            prefix_64: None,
-            prefix_256: None,
-            prefix_512: None,
-        };
-    }
-    let fingerprint = |n: usize| Some(token_digest(&tokens[..tokens.len().min(n)]));
-    PrefixHashes {
-        prefix_64: fingerprint(64),
-        prefix_256: fingerprint(256),
-        prefix_512: fingerprint(512),
-    }
-}
-
-fn content_digest(tokens: &[u32], file_sha256: &str) -> String {
-    if tokens.is_empty() {
-        file_sha256.to_string()
+    if supplied.is_empty() {
+        None
     } else {
-        token_digest(tokens)
+        let verb = if supplied.len() == 1 { "was" } else { "were" };
+        Some(format!(
+            "no new artifact was created; {} {} NOT applied to the existing artifact",
+            supplied.join(", "),
+            verb
+        ))
     }
 }
 
@@ -113,7 +107,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
 
     let tokens = artifact.tokens.as_deref().unwrap_or(&[]);
     let prefixes = prefix_hashes(tokens);
-    let digest = content_digest(tokens, &sha256);
+    let digest = content_digest(&artifact, &sha256);
 
     let meta = UploadMeta {
         name: args.name,
@@ -143,6 +137,14 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
             "Artifact already exists as {} (deduplicated)",
             init.artifact_id
         );
+        if let Some(warning) = ignored_lineage_flags_warning(
+            args.parent.as_deref(),
+            args.transform.as_deref(),
+            args.source.as_deref(),
+            args.license.as_deref(),
+        ) {
+            eprintln!("warning: {warning}");
+        }
         return Ok(());
     }
     println!(
@@ -169,66 +171,45 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn reference_digest(tokens: &[u32]) -> String {
-        let mut hasher = Sha256::new();
-        for token in tokens {
-            hasher.update(token.to_le_bytes());
+    #[test]
+    fn dedup_warning_only_when_lineage_flags_were_supplied() {
+        assert!(ignored_lineage_flags_warning(None, None, None, None).is_none());
+
+        let cases = [
+            (
+                "parent",
+                ignored_lineage_flags_warning(Some("p"), None, None, None),
+            ),
+            (
+                "transform",
+                ignored_lineage_flags_warning(None, Some("t"), None, None),
+            ),
+            (
+                "source",
+                ignored_lineage_flags_warning(None, None, Some("s"), None),
+            ),
+            (
+                "license",
+                ignored_lineage_flags_warning(None, None, None, Some("l")),
+            ),
+        ];
+        for (flag, warning) in cases {
+            let warning = warning.unwrap_or_else(|| panic!("no warning for --{flag}"));
+            assert!(
+                warning.contains(&format!("--{flag}")),
+                "warning was {warning}"
+            );
+            assert!(
+                warning.contains("no new artifact was created"),
+                "warning was {warning}"
+            );
+            assert!(warning.contains("NOT applied"), "warning was {warning}");
         }
-        hex::encode(hasher.finalize())
-    }
 
-    #[test]
-    fn prefix_hash_uses_sha256_of_little_endian_u32_tokens() {
-        let tokens = [1u32, 2, 3, 0x0102_0304];
-        let hashes = prefix_hashes(&tokens);
-        let expected = reference_digest(&tokens);
-        assert_eq!(hashes.prefix_64.as_deref(), Some(expected.as_str()));
-        assert_eq!(
-            hashes.prefix_64.as_deref(),
-            Some("fba827db1c52c666397ba91ab0a87f120c9bc92a7547bd445c69ce49ea74cbc5")
-        );
-    }
-
-    #[test]
-    fn prefix_hash_truncates_to_64_256_and_512_tokens() {
-        let tokens: Vec<u32> = (0..600).collect();
-        let hashes = prefix_hashes(&tokens);
-        assert_eq!(hashes.prefix_64, Some(reference_digest(&tokens[..64])));
-        assert_eq!(hashes.prefix_256, Some(reference_digest(&tokens[..256])));
-        assert_eq!(hashes.prefix_512, Some(reference_digest(&tokens[..512])));
-    }
-
-    #[test]
-    fn prefix_hash_hashes_what_exists_for_short_token_lists() {
-        let tokens = [7u32, 11];
-        let hashes = prefix_hashes(&tokens);
-        let expected = reference_digest(&tokens);
-        assert_eq!(hashes.prefix_64.as_deref(), Some(expected.as_str()));
-        assert_eq!(hashes.prefix_256.as_deref(), Some(expected.as_str()));
-        assert_eq!(hashes.prefix_512.as_deref(), Some(expected.as_str()));
-    }
-
-    #[test]
-    fn prefix_hash_with_no_tokens_is_none() {
-        let hashes = prefix_hashes(&[]);
-        assert_eq!(
-            hashes,
-            PrefixHashes {
-                prefix_64: None,
-                prefix_256: None,
-                prefix_512: None
-            }
-        );
-    }
-
-    #[test]
-    fn certificate_in_upload_content_digest_prefers_tokens() {
-        let tokens = [7u32, 11, 13];
-        assert_eq!(
-            content_digest(&tokens, "file-digest"),
-            reference_digest(&tokens)
-        );
-        assert_eq!(content_digest(&[], "file-digest"), "file-digest");
-        assert_eq!(token_digest(&tokens), reference_digest(&tokens));
+        let all = ignored_lineage_flags_warning(Some("p"), Some("t"), Some("s"), Some("l"))
+            .expect("warning for all lineage flags");
+        for flag in ["--parent", "--transform", "--source", "--license"] {
+            assert!(all.contains(flag), "warning was {all}");
+        }
     }
 }
