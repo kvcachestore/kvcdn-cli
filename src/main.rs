@@ -106,7 +106,13 @@ fn run_command(cli: Cli) -> Result<()> {
         Cli::Delete(args) => hosted::delete::run(args),
         Cli::Quota(args) => hosted::quota::run(args),
         Cli::Whoami(args) => hosted::whoami::run(args),
-        Cli::Search(args) => local::search::run(args),
+        Cli::Search(args) => {
+            if args.hosted {
+                hosted::search::run(args)
+            } else {
+                local::search::run(args)
+            }
+        }
         Cli::Infer(args) => {
             let tokens = local::infer::run(args)?;
             for token in tokens {
@@ -175,6 +181,19 @@ mod tests {
     }
 
     #[test]
+    fn search_with_hosted_flag_dispatches_to_hosted_runner() {
+        let cli = Cli::try_parse_from([
+            "kvcdn", "search", "--hosted", "--model", "", "--query", "hello",
+        ])
+        .unwrap();
+        let err = run_command(cli).unwrap_err();
+        assert!(
+            err.to_string().contains("--model"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
     fn cli_search_parse() {
         let cli = Cli::try_parse_from([
             "kvcdn",
@@ -190,7 +209,7 @@ mod tests {
         match cli {
             Cli::Search(args) => {
                 assert_eq!(args.model, "Qwen/Qwen3-0.6B");
-                assert_eq!(args.dir, "/tmp/kv");
+                assert_eq!(args.dir.as_deref(), Some("/tmp/kv"));
                 assert_eq!(args.query, "hello");
             }
             _ => panic!("expected Search subcommand"),

@@ -12,6 +12,7 @@ pub mod logout;
 pub mod oidc;
 pub(crate) mod prefix;
 pub mod quota;
+pub mod search;
 pub mod token_store;
 pub mod transfer;
 pub mod upload;

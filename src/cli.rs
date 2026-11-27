@@ -226,10 +226,56 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.model, "Qwen/Qwen3-0.6B");
-        assert_eq!(args.dir, "/tmp/kv");
+        assert_eq!(args.dir.as_deref(), Some("/tmp/kv"));
         assert_eq!(args.query, "hello");
         assert_eq!(args.tree, Some(4));
         assert_eq!(args.tree_tokens, 16);
+    }
+
+    #[test]
+    fn hosted_search_args_parse_without_dir() {
+        let args = SearchArgs::try_parse_from([
+            "kvcdn",
+            "--hosted",
+            "--model",
+            "Qwen/Qwen3-0.6B",
+            "--query",
+            "hello",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        assert!(args.hosted);
+        assert_eq!(args.model, "Qwen/Qwen3-0.6B");
+        assert_eq!(args.query, "hello");
+        assert_eq!(args.format, "json");
+        assert_eq!(args.tree, None);
+    }
+
+    #[test]
+    fn local_search_parse_still_requires_dir() {
+        let err =
+            SearchArgs::try_parse_from(["kvcdn", "--model", "Qwen/Qwen3-0.6B", "--query", "hello"])
+                .err()
+                .expect("local search must require --dir");
+        assert!(err.to_string().contains("--dir"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn local_search_args_remain_optional_without_hosted_flag() {
+        let args = SearchArgs::try_parse_from([
+            "kvcdn",
+            "--model",
+            "Qwen/Qwen3-0.6B",
+            "--dir",
+            "/tmp/kv",
+            "--query",
+            "hello",
+        ])
+        .unwrap();
+        assert!(!args.hosted);
+        assert_eq!(args.tree, None);
+        assert_eq!(args.tree_tokens, 32);
     }
 }
 
@@ -473,12 +519,15 @@ pub struct WhoamiArgs {
 /// Search saved KV artifacts for the longest token-prefix match.
 #[derive(Parser)]
 pub struct SearchArgs {
+    /// Search hosted artifacts instead of local `.kv` files.
+    #[arg(long)]
+    pub hosted: bool,
     /// Hugging Face model identifier whose artifacts to search.
     #[arg(long)]
     pub model: String,
-    /// Directory to scan recursively for `.kv` artifacts.
-    #[arg(long)]
-    pub dir: String,
+    /// Directory to scan recursively for `.kv` artifacts. Required for local search.
+    #[arg(long, required_unless_present = "hosted")]
+    pub dir: Option<String>,
     /// Query prompt to match against stored artifact prefixes.
     #[arg(long)]
     pub query: String,
