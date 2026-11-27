@@ -126,6 +126,7 @@ fn mapped_certificate(
     source_id: &str,
     target_id: &str,
     target_rope: &RopeConfig,
+    tokens: &[u32],
 ) -> Result<Certificate> {
     let mut certificate = Certificate::from_layers(cache, target_id, "F16", Some("F16"), false)?;
     certificate.rope = Some(rope_certificate(target_rope));
@@ -133,6 +134,9 @@ fn mapped_certificate(
         source: None,
         license: None,
         transform_chain: vec![format!("map:{source_id}->{target_id}")],
+        // Mapped artifacts carry source token IDs for prefix lookups but no
+        // prompt text, so the marker follows the tokens actually stored.
+        prompt_stored: !tokens.is_empty(),
         scrubbed: false,
     });
     // No logits or continuations were measured by this transform, so no
@@ -211,6 +215,7 @@ pub fn run(args: MapArgs) -> Result<()> {
 
     // Never duplicate raw source prompt text into a derived artifact; carry
     // token IDs so prefix hashes for lookups still work.
+    let tokens = artifact.tokens.clone().unwrap_or_default();
     kv_io::save_kv_with_meta(
         &mapped_layers,
         &args.output,
@@ -218,7 +223,13 @@ pub fn run(args: MapArgs) -> Result<()> {
         None,
         artifact.tokens.clone(),
     )?;
-    let certificate = mapped_certificate(&mapped_layers, &source_id, &target_id, &target_rope)?;
+    let certificate = mapped_certificate(
+        &mapped_layers,
+        &source_id,
+        &target_id,
+        &target_rope,
+        &tokens,
+    )?;
     write_certificate(&args.output, &certificate).with_context(|| {
         format!(
             "artifact was saved successfully at {} but its certificate could not be written",
@@ -281,8 +292,14 @@ mod tests {
     #[test]
     fn mapped_certificate_records_derivation_without_verification() {
         let config = rope_config();
-        let certificate =
-            mapped_certificate(&sample_cache(), "source-model", "target-model", &config).unwrap();
+        let certificate = mapped_certificate(
+            &sample_cache(),
+            "source-model",
+            "target-model",
+            &config,
+            &[1, 2, 3],
+        )
+        .unwrap();
 
         assert_eq!(certificate.model_name, "target-model");
         assert_eq!(certificate.rope, Some(rope_certificate(&config)));
@@ -295,6 +312,20 @@ mod tests {
             vec!["map:source-model->target-model".to_string()]
         );
         assert!(!provenance.scrubbed);
+        assert!(
+            provenance.prompt_stored,
+            "mapped artifacts carry source token IDs"
+        );
+
+        let no_tokens = mapped_certificate(
+            &sample_cache(),
+            "source-model",
+            "target-model",
+            &config,
+            &[],
+        )
+        .unwrap();
+        assert!(!no_tokens.provenance.as_ref().unwrap().prompt_stored);
     }
 
     #[test]
@@ -477,7 +508,8 @@ mod tests {
         let output = dir.path().join("mapped.kv");
         let cache = sample_cache();
         kv_io::save_kv_with_meta(&cache, &output, "source-model", None, None)?;
-        let mut cert = mapped_certificate(&cache, "source-model", "target-model", &rope_config())?;
+        let mut cert =
+            mapped_certificate(&cache, "source-model", "target-model", &rope_config(), &[])?;
         cert.verification = Some(certificate::Verification::token_exact(16, true));
         certificate::write_certificate(&output, &cert)?;
 
@@ -510,7 +542,7 @@ mod tests {
         let input = dir.path().join("source.kv");
         let cache = sample_cache();
         kv_io::save_kv_with_meta(&cache, &input, "source-model", None, None)?;
-        let cert = mapped_certificate(&cache, "source-model", "target-model", &rope_config())?;
+        let cert = mapped_certificate(&cache, "source-model", "target-model", &rope_config(), &[])?;
         certificate::write_certificate(&input, &cert)?;
         assert_eq!(source_rope_from_certificate(&input)?, Some(rope_config()));
 

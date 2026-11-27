@@ -210,6 +210,7 @@ fn transformed_certificate(
     artifact: &KVArtifact,
     base_certificate: Option<&Certificate>,
     transform: &str,
+    tokens: &[u32],
 ) -> Result<Certificate> {
     let mut certificate = Certificate::from_layers(
         cache,
@@ -228,6 +229,8 @@ fn transformed_certificate(
         source: None,
         license: None,
         transform_chain: vec![transform.to_string()],
+        // A delta stores no token IDs; apply restores the base's tokens.
+        prompt_stored: !tokens.is_empty(),
         scrubbed: false,
     });
     Ok(certificate)
@@ -294,8 +297,13 @@ pub fn run<P: AsRef<Path>, Q: AsRef<Path>, R: AsRef<Path>>(
     artifact.nbytes = std::fs::metadata(out_path)?.len();
     write_meta(out_path, &artifact)?;
 
-    let certificate =
-        transformed_certificate(&delta_cache, &artifact, base_certificate.as_ref(), "delta")?;
+    let certificate = transformed_certificate(
+        &delta_cache,
+        &artifact,
+        base_certificate.as_ref(),
+        "delta",
+        &[],
+    )?;
     write_certificate(out_path, &certificate)?;
 
     println!(
@@ -382,6 +390,7 @@ pub fn apply<P: AsRef<Path>, Q: AsRef<Path>, R: AsRef<Path>>(
         &artifact,
         base_certificate.as_ref(),
         "apply",
+        artifact.tokens.as_deref().unwrap_or(&[]),
     )?;
     write_certificate(out_path, &certificate)?;
 
@@ -490,6 +499,7 @@ mod tests {
             source: Some("source-model".to_string()),
             license: Some("Apache-2.0".to_string()),
             transform_chain: vec!["stale".to_string()],
+            prompt_stored: false,
             scrubbed: true,
         });
         Ok(cert)
@@ -558,6 +568,10 @@ mod tests {
             delta_cert.provenance.as_ref().unwrap().transform_chain,
             vec!["delta".to_string()]
         );
+        assert!(
+            !delta_cert.provenance.as_ref().unwrap().prompt_stored,
+            "deltas carry no token IDs"
+        );
 
         apply(&base_path, &delta_path, &applied_path)?;
         let (applied, applied_artifact) = load_kv(&applied_path, &Device::Cpu)?;
@@ -576,6 +590,10 @@ mod tests {
         assert_eq!(
             applied_cert.provenance.as_ref().unwrap().transform_chain,
             vec!["apply".to_string()]
+        );
+        assert!(
+            applied_cert.provenance.as_ref().unwrap().prompt_stored,
+            "apply restores the base token IDs"
         );
         assert_eq!(applied.len(), target.len());
         for (i, ((applied_k, applied_v), (target_k, target_v))) in

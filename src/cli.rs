@@ -214,6 +214,28 @@ pub struct ApplyArgs {
     pub out: String,
 }
 
+/// Inspect an artifact sidecar for stored prompt text/tokens and unscrubbed markers.
+#[derive(Parser)]
+pub struct AuditArgs {
+    /// Path to the KV artifact to inspect (read-only).
+    #[arg(long)]
+    pub input: String,
+}
+
+/// Write a new artifact with sidecar prompt text and token IDs removed.
+///
+/// Scrub removes sidecar text only; it does not remove information encoded in
+/// KV tensors. The source artifact is left unchanged.
+#[derive(Parser)]
+pub struct ScrubArgs {
+    /// Path to the source KV artifact (left unchanged).
+    #[arg(long)]
+    pub input: String,
+    /// Path to write the scrubbed KV artifact (must not be already certified).
+    #[arg(long)]
+    pub output: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +380,26 @@ mod tests {
         assert_eq!(apply.base, "base.kv");
         assert_eq!(apply.delta, "delta.kv");
         assert_eq!(apply.out, "applied.kv");
+    }
+
+    #[test]
+    fn audit_and_scrub_args_parse_long_flags() {
+        let audit = AuditArgs::try_parse_from(["kvcdn", "--input", "source.kv"]).unwrap();
+        assert_eq!(audit.input, "source.kv");
+        assert!(
+            AuditArgs::try_parse_from(["kvcdn", "--input"]).is_err(),
+            "--input is required"
+        );
+
+        let scrub =
+            ScrubArgs::try_parse_from(["kvcdn", "--input", "source.kv", "--output", "scrubbed.kv"])
+                .unwrap();
+        assert_eq!(scrub.input, "source.kv");
+        assert_eq!(scrub.output, "scrubbed.kv");
+        assert!(
+            ScrubArgs::try_parse_from(["kvcdn", "--input", "source.kv"]).is_err(),
+            "--output is required"
+        );
     }
 
     #[test]

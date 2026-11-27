@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::hosted::api::{ApiClient, UploadMeta};
 use crate::hosted::prefix::{content_digest, prefix_hashes};
 use crate::hosted::transfer::{HttpTransfer, Transfer};
+use crate::local::audit::prompt_state;
 use crate::local::certificate::{self, Provenance};
 use crate::local::kv_io::{self, KVArtifact};
 use anyhow::{Context, Result, bail};
@@ -89,6 +90,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
             source: None,
             license: None,
             transform_chain: Vec::new(),
+            prompt_stored: false,
             scrubbed: false,
         });
         if args.source.is_some() {
@@ -127,6 +129,9 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let tokens = artifact.tokens.as_deref().unwrap_or(&[]);
     let prefixes = prefix_hashes(tokens);
     let digest = content_digest(&artifact, &sha256);
+    // Forward the sidecar's prompt state truthfully: the portal rejects public
+    // uploads of stored prompts that are not marked as scrubbed.
+    let (prompt_stored, scrubbed) = prompt_state(&artifact, certificate.as_ref());
 
     let meta = UploadMeta {
         name: args.name,
@@ -145,6 +150,8 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         prefix_64: prefixes.prefix_64,
         prefix_256: prefixes.prefix_256,
         prefix_512: prefixes.prefix_512,
+        prompt_stored,
+        scrubbed,
     };
 
     let mut client = ApiClient::new(cfg)?;
@@ -189,6 +196,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local::certificate::{CERTIFICATE_SCHEMA, Certificate, KvLayout, Provenance};
 
     fn artifact_of_kind(kind: &str) -> KVArtifact {
         KVArtifact {
@@ -221,6 +229,67 @@ mod tests {
             "error should direct users to the apply output, got: {err}"
         );
         assert!(reject_delta_upload(&artifact_of_kind("artifact")).is_ok());
+    }
+
+    fn certificate_with_provenance(prompt_stored: bool, scrubbed: bool) -> Certificate {
+        Certificate {
+            schema: CERTIFICATE_SCHEMA,
+            model_name: "test-model".to_string(),
+            model_config_sha256: None,
+            tokenizer_sha256: None,
+            kv_layout: KvLayout {
+                num_layers: 1,
+                num_kv_heads: 2,
+                head_dim: 8,
+            },
+            rope: None,
+            dtype: "F16".to_string(),
+            storage_dtype: Some("F16".to_string()),
+            quantized: false,
+            verification: None,
+            provenance: Some(Provenance {
+                source: None,
+                license: None,
+                transform_chain: vec!["scrub".to_string()],
+                prompt_stored,
+                scrubbed,
+            }),
+        }
+    }
+
+    #[test]
+    fn stored_prompt_artifact_uploads_with_marker_and_scrubbed_one_sets_scrubbed() {
+        let mut stored = artifact_of_kind("artifact");
+        stored.prompt = Some("secret prompt".to_string());
+        stored.tokens = Some(vec![1, 2, 3]);
+        let (prompt_stored, scrubbed) = prompt_state(&stored, stored.certificate.as_ref());
+        assert!(prompt_stored);
+        assert!(!scrubbed);
+        let meta = UploadMeta {
+            name: "stored".to_string(),
+            prompt_stored,
+            scrubbed,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&meta).unwrap();
+        assert_eq!(json["prompt_stored"], true);
+        assert_eq!(json["scrubbed"], false);
+
+        let mut scrubbed_artifact = artifact_of_kind("artifact");
+        scrubbed_artifact.certificate = Some(certificate_with_provenance(true, true));
+        let (prompt_stored, scrubbed) =
+            prompt_state(&scrubbed_artifact, scrubbed_artifact.certificate.as_ref());
+        assert!(prompt_stored);
+        assert!(scrubbed);
+        let meta = UploadMeta {
+            name: "scrubbed".to_string(),
+            prompt_stored,
+            scrubbed,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&meta).unwrap();
+        assert_eq!(json["prompt_stored"], true);
+        assert_eq!(json["scrubbed"], true);
     }
 
     #[test]

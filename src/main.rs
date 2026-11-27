@@ -1,9 +1,9 @@
 use anyhow::Result;
 use clap::Parser;
 use kvcdn::cli::{
-    AdminArgs, ApiKeyArgs, ApplyArgs, BenchmarkArgs, DeleteArgs, DeltaArgs, DiagArgs, DownloadArgs,
-    InferArgs, ListArgs, LoginArgs, LogoutArgs, MapArgs, PlotArgs, QuantArgs, QuotaArgs,
-    SearchArgs, UploadArgs, VerifyArgs, WhoamiArgs,
+    AdminArgs, ApiKeyArgs, ApplyArgs, AuditArgs, BenchmarkArgs, DeleteArgs, DeltaArgs, DiagArgs,
+    DownloadArgs, InferArgs, ListArgs, LoginArgs, LogoutArgs, MapArgs, PlotArgs, QuantArgs,
+    QuotaArgs, ScrubArgs, SearchArgs, UploadArgs, VerifyArgs, WhoamiArgs,
 };
 use kvcdn::cli::{AdminCommand, ApiKeyCommand};
 use kvcdn::telemetry::{self, TelemetryEvent};
@@ -34,6 +34,10 @@ enum Cli {
     Delta(DeltaArgs),
     /// Apply a delta to its exact base cache with the same layout and token count (not blending or reordering).
     Apply(ApplyArgs),
+    /// Audit an artifact sidecar for stored prompt text/tokens (read-only).
+    Audit(AuditArgs),
+    /// Write a new artifact with sidecar prompt text/tokens removed; does not remove information encoded in KV tensors.
+    Scrub(ScrubArgs),
     /// Authenticate with the hosted KVCDN service.
     Login(LoginArgs),
     /// Remove stored OIDC tokens and API key.
@@ -70,6 +74,8 @@ fn command_name(cli: &Cli) -> &'static str {
         Cli::Map(_) => "map",
         Cli::Delta(_) => "delta",
         Cli::Apply(_) => "apply",
+        Cli::Audit(_) => "audit",
+        Cli::Scrub(_) => "scrub",
         Cli::Login(_) => "login",
         Cli::Logout(_) => "logout",
         Cli::ApiKey(_) => "api-key",
@@ -100,6 +106,8 @@ fn run_command(cli: Cli) -> Result<()> {
         Cli::Map(args) => local::map::run(args),
         Cli::Delta(args) => local::delta::run(&args.base, &args.target, &args.out),
         Cli::Apply(args) => local::delta::apply(&args.base, &args.delta, &args.out),
+        Cli::Audit(args) => local::audit::run(args),
+        Cli::Scrub(args) => local::audit::scrub::run(args),
         Cli::Login(args) => hosted::login::run(args),
         Cli::Logout(args) => hosted::logout::run(args),
         Cli::ApiKey(args) => match args.command {
@@ -172,7 +180,23 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn scrub_help_documents_sidecar_only_scope() {
+        let command = Cli::command();
+        let scrub = command
+            .find_subcommand("scrub")
+            .expect("scrub subcommand must be registered");
+        let about = scrub
+            .get_about()
+            .map(|text| text.to_string())
+            .unwrap_or_default();
+        assert!(
+            about.contains("does not remove information encoded in KV tensors"),
+            "scrub help must state its sidecar-only scope, got: {about}"
+        );
+    }
 
     #[test]
     fn quant_args_dtype_alias() {
@@ -267,6 +291,33 @@ mod tests {
                 "unexpected error for {expected_command}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn cli_audit_and_scrub_parse_and_dispatch() {
+        let audit = Cli::try_parse_from(["kvcdn", "audit", "--input", "missing-audit.kv"]).unwrap();
+        assert_eq!(command_name(&audit), "audit");
+        let err = run_command(audit).unwrap_err().to_string();
+        assert!(
+            err.contains("missing-audit.kv"),
+            "audit should report the missing input, got: {err}"
+        );
+
+        let scrub = Cli::try_parse_from([
+            "kvcdn",
+            "scrub",
+            "--input",
+            "missing-scrub-input.kv",
+            "--output",
+            "scrubbed.kv",
+        ])
+        .unwrap();
+        assert_eq!(command_name(&scrub), "scrub");
+        let err = run_command(scrub).unwrap_err().to_string();
+        assert!(
+            err.contains("missing-scrub-input.kv"),
+            "scrub should report the missing input, got: {err}"
+        );
     }
 
     #[test]

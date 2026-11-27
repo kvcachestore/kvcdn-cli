@@ -31,6 +31,12 @@ pub struct UploadMeta {
     pub prefix_256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix_512: Option<String>,
+    /// Whether prompt text/token IDs are stored in the sidecar (now or earlier).
+    #[serde(default)]
+    pub prompt_stored: bool,
+    /// Whether a stored prompt has been scrubbed from the sidecar.
+    #[serde(default)]
+    pub scrubbed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,6 +157,8 @@ struct UploadExtraMetadata<'a> {
     prefix_256: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prefix_512: Option<&'a str>,
+    prompt_stored: bool,
+    scrubbed: bool,
 }
 
 impl<'a> From<&'a UploadMeta> for UploadInitRequest<'a> {
@@ -175,6 +183,8 @@ impl<'a> From<&'a UploadMeta> for UploadInitRequest<'a> {
                 prefix_64: meta.prefix_64.as_deref(),
                 prefix_256: meta.prefix_256.as_deref(),
                 prefix_512: meta.prefix_512.as_deref(),
+                prompt_stored: meta.prompt_stored,
+                scrubbed: meta.scrubbed,
             },
         }
     }
@@ -952,6 +962,31 @@ mod tests {
         assert_eq!(metadata["prefix_64"], "64".repeat(32));
         assert_eq!(metadata["prefix_256"], "25".repeat(32));
         assert_eq!(metadata["prefix_512"], "51".repeat(32));
+    }
+
+    #[test]
+    fn upload_forwards_prompt_markers_inside_metadata() {
+        let with_prompt: UploadMeta = serde_json::from_value(base_upload_meta_json()).unwrap();
+        let request = serde_json::to_value(UploadInitRequest::from(&with_prompt)).unwrap();
+        assert_eq!(request["metadata"]["prompt_stored"], false);
+        assert_eq!(request["metadata"]["scrubbed"], false);
+
+        let scrubbed_meta = serde_json::json!({
+            "name": "scrubbed-model",
+            "size_bytes": 100,
+            "sha256": "deadbeef".repeat(8),
+            "dtype": "F16",
+            "num_tokens": 32,
+            "num_layers": 28,
+            "quantized": false,
+            "visibility": "private",
+            "prompt_stored": true,
+            "scrubbed": true
+        });
+        let scrubbed: UploadMeta = serde_json::from_value(scrubbed_meta).unwrap();
+        let request = serde_json::to_value(UploadInitRequest::from(&scrubbed)).unwrap();
+        assert_eq!(request["metadata"]["prompt_stored"], true);
+        assert_eq!(request["metadata"]["scrubbed"], true);
     }
 
     #[test]

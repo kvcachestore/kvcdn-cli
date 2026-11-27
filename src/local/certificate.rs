@@ -89,6 +89,10 @@ pub struct Provenance {
     pub license: Option<String>,
     #[serde(default)]
     pub transform_chain: Vec<String>,
+    /// True when the artifact sidecar carries (or carried) prompt text or
+    /// token IDs. Set truthfully by writers; older sidecars default to false.
+    #[serde(default)]
+    pub prompt_stored: bool,
     #[serde(default)]
     pub scrubbed: bool,
 }
@@ -237,6 +241,7 @@ mod tests {
                 source: Some("source-model".to_string()),
                 license: Some("Apache-2.0".to_string()),
                 transform_chain: vec!["quantize:I8".to_string()],
+                prompt_stored: false,
                 scrubbed: true,
             }),
         }
@@ -334,6 +339,28 @@ mod tests {
         fs::write(dir.path().join("legacy.kv.json"), legacy)?;
         assert_eq!(read_certificate(&path)?, None);
         assert_eq!(read_certificate(&dir.path().join("missing.kv"))?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_provenance_without_prompt_stored_defaults_to_false() -> Result<()> {
+        let legacy = r#"{
+            "schema": 1,
+            "model_name": "legacy-model",
+            "kv_layout": {"num_layers": 1, "num_kv_heads": 2, "head_dim": 8},
+            "dtype": "F16",
+            "quantized": false,
+            "provenance": {
+                "source": "source-model",
+                "transform_chain": ["quantize:I8"],
+                "scrubbed": false
+            }
+        }"#;
+        let cert: Certificate = serde_json::from_str(legacy)?;
+        let provenance = cert.provenance.expect("legacy provenance");
+        assert!(!provenance.prompt_stored);
+        assert!(!provenance.scrubbed);
+        assert_eq!(provenance.transform_chain, vec!["quantize:I8".to_string()]);
         Ok(())
     }
 

@@ -76,6 +76,8 @@ pub fn run(args: VerifyArgs) -> Result<()> {
         source: None,
         license: None,
         transform_chain: vec!["verify".to_string()],
+        // verify stores both the context text and its token IDs in the sidecar.
+        prompt_stored: true,
         scrubbed: false,
     });
     bundle.model.set_kv_cache(cache)?;
