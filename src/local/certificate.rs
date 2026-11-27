@@ -1,10 +1,9 @@
-use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::local::kv_io::KVArtifact;
+use crate::local::kv_io::{self, read_meta, write_meta};
 use crate::models::Cache;
 
 /// Version of the compatibility certificate schema written by this build.
@@ -85,7 +84,7 @@ impl Certificate {
             model_config_sha256: None,
             tokenizer_sha256: None,
             kv_layout: KvLayout {
-                num_layers: cache.layout.num_layers,
+                num_layers: cache.num_layers(),
                 num_kv_heads: cache.layout.num_kv_heads,
                 head_dim: cache.layout.head_dim,
             },
@@ -100,47 +99,38 @@ impl Certificate {
 }
 
 /// Attach a certificate to the JSON sidecar of the artifact at `path`.
-/// Existing sidecar metadata is preserved. If no sidecar exists yet, a minimal
-/// one is created so the certificate can be attached before the full artifact
-/// metadata is written.
+/// Existing sidecar metadata is preserved. If the sidecar is missing but the
+/// artifact exists, its metadata is recovered from the safetensors header.
+/// With neither present there is nothing to certify, so this errors.
 pub fn write_certificate<P: AsRef<Path>>(path: P, certificate: &Certificate) -> Result<()> {
-    let meta_path = KVArtifact::meta_path(path);
-    let mut artifact: KVArtifact = if meta_path.exists() {
-        let text = fs::read_to_string(&meta_path)
-            .with_context(|| format!("reading {}", meta_path.display()))?;
-        serde_json::from_str(&text).with_context(|| format!("parsing {}", meta_path.display()))?
-    } else {
-        KVArtifact {
-            model_name: certificate.model_name.clone(),
-            num_layers: certificate.kv_layout.num_layers,
-            num_tokens: 0,
-            dtype: certificate.dtype.clone(),
-            storage_dtype: certificate.storage_dtype.clone(),
-            nbytes: 0,
-            quantized: certificate.quantized,
-            prompt: None,
-            tokens: None,
-            certificate: None,
-        }
+    let path = path.as_ref();
+    let mut artifact = match read_meta(path)? {
+        Some(artifact) => artifact,
+        None if path.exists() => kv_io::read_kv_metadata(path)?,
+        None => anyhow::bail!("no artifact or sidecar found at {}", path.display()),
     };
     artifact.certificate = Some(certificate.clone());
-    let bytes = serde_json::to_vec_pretty(&artifact)?;
-    fs::write(&meta_path, bytes).with_context(|| format!("writing {}", meta_path.display()))?;
-    Ok(())
+    write_meta(path, &artifact)
 }
 
 /// Read the compatibility certificate from the JSON sidecar at `path`.
 /// Returns `None` for artifacts without a sidecar or without a certificate.
+/// Sidecar read/parse failures and unsupported schema versions are errors.
 pub fn read_certificate<P: AsRef<Path>>(path: P) -> Result<Option<Certificate>> {
-    let meta_path = KVArtifact::meta_path(path);
-    if !meta_path.exists() {
+    let Some(artifact) = read_meta(path)? else {
         return Ok(None);
+    };
+    let Some(certificate) = artifact.certificate else {
+        return Ok(None);
+    };
+    if certificate.schema == 0 || certificate.schema > CERTIFICATE_SCHEMA {
+        anyhow::bail!(
+            "unsupported certificate schema {} (expected 1..={})",
+            certificate.schema,
+            CERTIFICATE_SCHEMA
+        );
     }
-    let text = fs::read_to_string(&meta_path)
-        .with_context(|| format!("reading {}", meta_path.display()))?;
-    let artifact: KVArtifact =
-        serde_json::from_str(&text).with_context(|| format!("parsing {}", meta_path.display()))?;
-    Ok(artifact.certificate)
+    Ok(Some(certificate))
 }
 
 #[cfg(test)]
@@ -151,8 +141,8 @@ mod tests {
     use candle_core::{DType, Device, Tensor};
 
     use super::{
-        Certificate, KvLayout, Provenance, RopeCertificate, Verification, read_certificate,
-        write_certificate,
+        CERTIFICATE_SCHEMA, Certificate, KvLayout, Provenance, RopeCertificate, Verification,
+        read_certificate, write_certificate,
     };
     use crate::local::kv_io::{self, KVArtifact, QuantDtype};
     use crate::local::kv_quant;
@@ -160,7 +150,7 @@ mod tests {
 
     fn sample_certificate() -> Certificate {
         Certificate {
-            schema: 1,
+            schema: CERTIFICATE_SCHEMA,
             model_name: "test-model".to_string(),
             model_config_sha256: Some("model-hash".to_string()),
             tokenizer_sha256: Some("tokenizer-hash".to_string()),
@@ -192,20 +182,76 @@ mod tests {
         }
     }
 
+    fn make_cache(layers: usize) -> candle_core::Result<Vec<(Tensor, Tensor)>> {
+        let device = Device::Cpu;
+        (0..layers)
+            .map(|_| {
+                Ok((
+                    Tensor::zeros((1, 4, 3, 8), DType::F16, &device)?,
+                    Tensor::zeros((1, 4, 3, 8), DType::F16, &device)?,
+                ))
+            })
+            .collect()
+    }
+
     #[test]
     fn certificate_round_trips_through_sidecar() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("artifact.kv");
         let cert = sample_certificate();
+        let saved = kv_io::save_kv_with_meta(
+            &make_cache(cert.kv_layout.num_layers)?,
+            &path,
+            &cert.model_name,
+            Some("original prompt".to_string()),
+            Some(vec![1, 2, 3]),
+        )?;
+        assert_eq!(saved.certificate, None);
 
         write_certificate(&path, &cert)?;
 
         assert_eq!(read_certificate(&path)?, Some(cert.clone()));
-
-        let meta_path = dir.path().join("artifact.kv.json");
-        let artifact: KVArtifact = serde_json::from_str(&fs::read_to_string(meta_path)?)?;
-        assert_eq!(artifact.certificate, Some(cert));
+        let meta = kv_io::read_kv_metadata(&path)?;
+        assert_eq!(meta.certificate, Some(cert));
+        assert_eq!(meta.model_name, "test-model");
+        assert_eq!(meta.num_layers, 2);
+        assert_eq!(meta.num_tokens, 3);
+        assert_eq!(meta.nbytes, saved.nbytes);
+        assert_eq!(meta.prompt, Some("original prompt".to_string()));
         Ok(())
+    }
+
+    #[test]
+    fn write_certificate_derives_sidecar_from_safetensors_header() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("header.kv");
+        let saved = kv_io::save_kv_with_meta(&make_cache(2)?, &path, "test-model", None, None)?;
+        fs::remove_file(KVArtifact::meta_path(&path))?;
+        assert_eq!(read_certificate(&path)?, None);
+
+        let cert = sample_certificate();
+        write_certificate(&path, &cert)?;
+
+        let meta = kv_io::read_kv_metadata(&path)?;
+        assert_eq!(meta.certificate, Some(cert));
+        assert_eq!(meta.model_name, "unknown");
+        assert_eq!(meta.num_layers, 2);
+        assert_eq!(meta.num_tokens, 3);
+        assert_eq!(meta.nbytes, saved.nbytes);
+        assert_eq!(meta.dtype, "F16");
+        assert_eq!(meta.storage_dtype, None);
+        Ok(())
+    }
+
+    #[test]
+    fn write_certificate_without_artifact_or_sidecar_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.kv");
+        let err = write_certificate(&path, &sample_certificate()).unwrap_err();
+        assert!(
+            err.to_string().contains("no artifact"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -232,24 +278,124 @@ mod tests {
     }
 
     #[test]
-    fn save_paths_preserve_existing_certificate() -> Result<()> {
+    fn read_certificate_rejects_malformed_sidecar() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let device = Device::Cpu;
-        let cache = vec![(
-            Tensor::zeros((1, 4, 3, 8), DType::F16, &device)?,
-            Tensor::zeros((1, 4, 3, 8), DType::F16, &device)?,
-        )];
-        let cert = sample_certificate();
+        let path = dir.path().join("malformed.kv");
+        fs::write(KVArtifact::meta_path(&path), "{not json")?;
+        assert!(read_certificate(&path).is_err());
+        Ok(())
+    }
 
+    #[test]
+    fn read_certificate_rejects_invalid_schema() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("schema.kv");
+        kv_io::save_kv_with_meta(&make_cache(2)?, &path, "test-model", None, None)?;
+        let meta_path = KVArtifact::meta_path(&path);
+
+        for bad_schema in [0u8, CERTIFICATE_SCHEMA + 1] {
+            let mut artifact: KVArtifact = serde_json::from_str(&fs::read_to_string(&meta_path)?)?;
+            let mut cert = sample_certificate();
+            cert.schema = bad_schema;
+            artifact.certificate = Some(cert);
+            fs::write(&meta_path, serde_json::to_vec_pretty(&artifact)?)?;
+
+            let err = read_certificate(&path).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("unsupported certificate schema"),
+                "unexpected error for schema {bad_schema}: {msg}"
+            );
+            assert!(
+                msg.contains(&bad_schema.to_string()),
+                "error does not name schema {bad_schema}: {msg}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn save_paths_preserve_only_matching_certificates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cache = make_cache(2)?;
+        let matching = sample_certificate();
+
+        // A certificate describing the artifact exactly survives a re-save.
         let plain_path = dir.path().join("plain.kv");
-        write_certificate(&plain_path, &cert)?;
+        kv_io::save_kv_with_meta(&cache, &plain_path, "test-model", None, None)?;
+        write_certificate(&plain_path, &matching)?;
         let saved = kv_io::save_kv_with_meta(&cache, &plain_path, "test-model", None, None)?;
-        assert_eq!(saved.certificate, Some(cert.clone()));
-        assert_eq!(read_certificate(&plain_path)?, Some(cert.clone()));
+        assert_eq!(saved.certificate, Some(matching.clone()));
+        assert_eq!(read_certificate(&plain_path)?, Some(matching.clone()));
 
-        let quantized_path = dir.path().join("quantized.kv");
-        write_certificate(&quantized_path, &cert)?;
+        // Each stale field is dropped instead of being carried forward.
+        let stale_variants = [
+            (
+                "model",
+                Certificate {
+                    model_name: "other-model".to_string(),
+                    ..matching.clone()
+                },
+            ),
+            (
+                "dtype",
+                Certificate {
+                    dtype: "BF16".to_string(),
+                    ..matching.clone()
+                },
+            ),
+            (
+                "storage_dtype",
+                Certificate {
+                    storage_dtype: Some("BF16".to_string()),
+                    ..matching.clone()
+                },
+            ),
+            (
+                "quantized",
+                Certificate {
+                    quantized: true,
+                    ..matching.clone()
+                },
+            ),
+            (
+                "num_layers",
+                Certificate {
+                    kv_layout: KvLayout {
+                        num_layers: 1,
+                        ..matching.kv_layout
+                    },
+                    ..matching.clone()
+                },
+            ),
+        ];
+        for (name, stale) in stale_variants {
+            let path = dir.path().join(format!("stale_{name}.kv"));
+            kv_io::save_kv_with_meta(&cache, &path, "test-model", None, None)?;
+            write_certificate(&path, &stale)?;
+            let saved = kv_io::save_kv_with_meta(&cache, &path, "test-model", None, None)?;
+            assert_eq!(saved.certificate, None, "stale {name} should be dropped");
+            assert_eq!(read_certificate(&path)?, None);
+        }
+
+        // The quantized save path uses the quantized target dtype and stores
+        // values as U8; a certificate describing that artifact is preserved.
         let quantized = kv_quant::quantize_kv(&cache)?;
+        let quantized_path = dir.path().join("quantized.kv");
+        kv_io::save_quantized_kv_with_meta(
+            &quantized,
+            &quantized_path,
+            "test-model",
+            QuantDtype::Float(DType::F16),
+            None,
+            None,
+        )?;
+        let matching_quantized = Certificate {
+            quantized: true,
+            storage_dtype: Some("U8".to_string()),
+            ..matching.clone()
+        };
+        write_certificate(&quantized_path, &matching_quantized)?;
         let saved_q = kv_io::save_quantized_kv_with_meta(
             &quantized,
             &quantized_path,
@@ -258,21 +404,69 @@ mod tests {
             None,
             None,
         )?;
-        assert_eq!(saved_q.certificate, Some(cert.clone()));
-        assert_eq!(read_certificate(&quantized_path)?, Some(cert));
+        assert_eq!(saved_q.certificate, Some(matching_quantized.clone()));
+        assert_eq!(read_certificate(&quantized_path)?, Some(matching_quantized));
+
+        // A plain (non-quantized) certificate on a quantized artifact is stale.
+        let stale_quantized_path = dir.path().join("stale_quantized.kv");
+        kv_io::save_quantized_kv_with_meta(
+            &quantized,
+            &stale_quantized_path,
+            "test-model",
+            QuantDtype::Float(DType::F16),
+            None,
+            None,
+        )?;
+        write_certificate(&stale_quantized_path, &matching)?;
+        let saved_q = kv_io::save_quantized_kv_with_meta(
+            &quantized,
+            &stale_quantized_path,
+            "test-model",
+            QuantDtype::Float(DType::F16),
+            None,
+            None,
+        )?;
+        assert_eq!(saved_q.certificate, None);
+        assert_eq!(read_certificate(&stale_quantized_path)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_sidecar_blocks_resave() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("corrupt.kv");
+        let cache = make_cache(1)?;
+        kv_io::save_kv_with_meta(&cache, &path, "test-model", None, None)?;
+        fs::write(KVArtifact::meta_path(&path), "{broken")?;
+
+        assert!(kv_io::save_kv_with_meta(&cache, &path, "test-model", None, None).is_err());
+        let quantized = kv_quant::quantize_kv(&cache)?;
+        assert!(
+            kv_io::save_quantized_kv_with_meta(
+                &quantized,
+                &path,
+                "test-model",
+                QuantDtype::Float(DType::F16),
+                None,
+                None,
+            )
+            .is_err()
+        );
         Ok(())
     }
 
     #[test]
     fn certificate_from_cache_derives_kv_layout() -> Result<()> {
         let device = Device::Cpu;
+        // The declared layout claims more layers than actually exist; the
+        // certificate must report the real tensor count.
         let layout = CacheLayout {
-            num_layers: 2,
+            num_layers: 7,
             num_kv_heads: 4,
             head_dim: 8,
             dtype: DType::F16,
         };
-        let layers = (0..layout.num_layers)
+        let layers = (0..2)
             .map(|_| {
                 Ok((
                     Tensor::zeros((1, 4, 3, 8), DType::F16, &device)?,
@@ -282,9 +476,11 @@ mod tests {
             .collect::<candle_core::Result<Vec<_>>>()?;
         let cache = Cache::new(layout, layers)?;
 
-        let cert = Certificate::from_cache(&cache, "test-model", "F16", Some("F16"), false);
+        // Caller-supplied dtype strings are kept verbatim for quantized
+        // artifacts, whose tensor dtype is only the storage dtype.
+        let cert = Certificate::from_cache(&cache, "test-model", "I8", Some("U8"), true);
 
-        assert_eq!(cert.schema, 1);
+        assert_eq!(cert.schema, CERTIFICATE_SCHEMA);
         assert_eq!(cert.model_name, "test-model");
         assert_eq!(
             cert.kv_layout,
@@ -294,9 +490,9 @@ mod tests {
                 head_dim: 8,
             }
         );
-        assert_eq!(cert.dtype, "F16");
-        assert_eq!(cert.storage_dtype.as_deref(), Some("F16"));
-        assert!(!cert.quantized);
+        assert_eq!(cert.dtype, "I8");
+        assert_eq!(cert.storage_dtype.as_deref(), Some("U8"));
+        assert!(cert.quantized);
         assert_eq!(cert.rope, None);
         assert_eq!(cert.verification, None);
         assert_eq!(cert.provenance, None);
