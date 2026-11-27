@@ -10,6 +10,7 @@ pub mod list;
 pub mod login;
 pub mod logout;
 pub mod oidc;
+pub(crate) mod prefix;
 pub mod quota;
 pub mod token_store;
 pub mod transfer;

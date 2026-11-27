@@ -197,24 +197,16 @@ mod tests {
             "Apache-2.0",
         ])
         .unwrap();
-        let debug = format!("{args:?}");
-        for expected in ["parent-123", "quantize:I8", "source-model", "Apache-2.0"] {
-            assert!(debug.contains(expected), "missing {expected} in {debug}");
-        }
+        assert_eq!(args.parent.as_deref(), Some("parent-123"));
+        assert_eq!(args.transform.as_deref(), Some("quantize:I8"));
+        assert_eq!(args.source.as_deref(), Some("source-model"));
+        assert_eq!(args.license.as_deref(), Some("Apache-2.0"));
 
         let plain = UploadArgs::try_parse_from(["kvcdn", "context.kv", "--name", "plain"]).unwrap();
-        let debug = format!("{plain:?}");
-        for unexpected in [
-            "parent: Some",
-            "transform: Some",
-            "source: Some",
-            "license: Some",
-        ] {
-            assert!(
-                !debug.contains(unexpected),
-                "unexpected {unexpected} in {debug}"
-            );
-        }
+        assert_eq!(plain.parent.as_deref(), None);
+        assert_eq!(plain.transform.as_deref(), None);
+        assert_eq!(plain.source.as_deref(), None);
+        assert_eq!(plain.license.as_deref(), None);
     }
 
     #[test]
