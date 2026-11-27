@@ -68,6 +68,12 @@ pub struct ListArtifactsResponse {
     pub artifacts: Vec<ArtifactMeta>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct SearchArtifactsResponse {
+    #[serde(default)]
+    artifacts: Vec<ArtifactMeta>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuotaLimits {
     pub organizations: u64,
@@ -273,6 +279,39 @@ impl ApiClient {
         Ok(body.artifacts)
     }
 
+    pub fn search_artifacts(
+        &mut self,
+        model: &str,
+        p64: Option<&str>,
+        p256: Option<&str>,
+        p512: Option<&str>,
+    ) -> Result<Vec<ArtifactMeta>> {
+        let token = self.bearer_token()?;
+        let mut url = url::Url::parse(&search_artifacts_url(&self.cfg.api_url)?)?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("model", model);
+            if let Some(p64) = p64 {
+                query.append_pair("prefix_64", p64);
+            }
+            if let Some(p256) = p256 {
+                query.append_pair("prefix_256", p256);
+            }
+            if let Some(p512) = p512 {
+                query.append_pair("prefix_512", p512);
+            }
+        }
+        let url = url.to_string();
+        let resp = self
+            .client
+            .get_bearer(&url, &token)
+            .with_context(|| format!("GET {url}"))?;
+        let resp = crate::hosted::http::Client::require_auth_success(resp, &url)?;
+        let body: SearchArtifactsResponse =
+            resp.json().context("parsing artifact search response")?;
+        Ok(body.artifacts)
+    }
+
     pub fn get_download_url(&mut self, artifact_id: &str) -> Result<DownloadInitResponse> {
         let token = self.bearer_token()?;
         let url = download_artifact_url(&self.cfg.api_url, artifact_id)?;
@@ -389,6 +428,10 @@ fn delete_artifact_url(api_url: &str, artifact_id: &str) -> Result<String> {
 
 fn list_artifacts_url(api_url: &str) -> Result<String> {
     api_v1_url(api_url, &["artifacts"])
+}
+
+fn search_artifacts_url(api_url: &str) -> Result<String> {
+    api_v1_url(api_url, &["artifacts", "search"])
 }
 
 fn download_artifact_url(api_url: &str, artifact_id: &str) -> Result<String> {
@@ -545,6 +588,12 @@ mod tests {
     }
 
     #[test]
+    fn search_artifacts_url_uses_artifacts_search_route() {
+        let url = search_artifacts_url("https://api.example.com").unwrap();
+        assert_eq!(url, "https://api.example.com/api/v1/artifacts/search");
+    }
+
+    #[test]
     fn download_artifact_url_uses_flat_artifacts_id_download_url() {
         let url = download_artifact_url("https://api.example.com", "abc").unwrap();
         assert_eq!(
@@ -679,6 +728,108 @@ mod tests {
         // Fields the flat list response does not carry fall back to defaults.
         assert_eq!(artifacts[0].sha256, "");
         assert_eq!(artifacts[0].num_layers, 0);
+    }
+
+    #[test]
+    fn search_artifacts_response_deserializes_artifact_rows() {
+        let body = serde_json::json!({
+            "artifacts": [{
+                "id": "a1",
+                "model_name": "Qwen/Qwen3-0.6B",
+                "num_tokens": 64,
+                "visibility": "private",
+                "artifact_kind": "derived",
+                "parent_artifact_id": null,
+                "certificate": null
+            }]
+        });
+        let parsed: SearchArtifactsResponse = serde_json::from_value(body).unwrap();
+        assert_eq!(parsed.artifacts.len(), 1);
+        assert_eq!(parsed.artifacts[0].artifact_id, "a1");
+        assert_eq!(parsed.artifacts[0].name, "Qwen/Qwen3-0.6B");
+        assert_eq!(parsed.artifacts[0].num_tokens, 64);
+        assert_eq!(parsed.artifacts[0].visibility, "private");
+    }
+
+    #[test]
+    fn search_artifacts_response_defaults_to_empty_artifacts() {
+        let parsed: SearchArtifactsResponse =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(parsed.artifacts.is_empty());
+    }
+
+    #[test]
+    fn api_client_searches_artifacts_with_prefix_query_params() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+        let body = serde_json::json!({
+            "artifacts": [{
+                "id": "s1",
+                "model_name": "m",
+                "num_tokens": 64,
+                "visibility": "private"
+            }]
+        })
+        .to_string();
+        let _search = server
+            .mock("GET", "/api/v1/artifacts/search")
+            .match_query(mockito::Matcher::Exact(
+                "model=m&prefix_64=a&prefix_256=b&prefix_512=c".to_string(),
+            ))
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+            None,
+            Some("kv_test_key_123".to_string()),
+        )
+        .unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
+
+        let artifacts = client
+            .search_artifacts("m", Some("a"), Some("b"), Some("c"))
+            .unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].artifact_id, "s1");
+        _search.assert();
+    }
+
+    #[test]
+    fn api_client_omits_absent_prefix_query_params() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+        let _search = server
+            .mock("GET", "/api/v1/artifacts/search")
+            .match_query(mockito::Matcher::Exact("model=m".to_string()))
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"artifacts":[]}"#)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+            None,
+            Some("kv_test_key_123".to_string()),
+        )
+        .unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
+
+        let artifacts = client.search_artifacts("m", None, None, None).unwrap();
+        assert!(artifacts.is_empty());
+        _search.assert();
     }
 
     #[test]
