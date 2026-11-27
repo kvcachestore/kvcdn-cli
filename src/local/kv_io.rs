@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use candle_core::{DType, Device, Tensor};
 use serde::{Deserialize, Serialize};
 
+use crate::local::certificate::{Certificate, read_certificate};
 use crate::models::KVCache;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,10 +97,13 @@ pub struct KVArtifact {
     /// Token IDs of the original prompt, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Vec<u32>>,
+    /// Optional versioned compatibility certificate.
+    #[serde(default)]
+    pub certificate: Option<Certificate>,
 }
 
 impl KVArtifact {
-    fn meta_path<P: AsRef<Path>>(path: P) -> PathBuf {
+    pub(crate) fn meta_path<P: AsRef<Path>>(path: P) -> PathBuf {
         let mut p = path.as_ref().as_os_str().to_owned();
         p.push(".json");
         PathBuf::from(p)
@@ -139,6 +143,9 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
     if cache.is_empty() {
         anyhow::bail!("cannot save empty KV cache");
     }
+    // Re-saving an artifact must not drop a certificate already attached to
+    // its sidecar.
+    let existing_certificate = read_certificate(&path).ok().flatten();
     let num_layers = cache.len();
     let num_tokens = cache[0].0.dim(2)?;
     let dtype = format!("{:?}", cache[0].0.dtype());
@@ -162,6 +169,7 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
         quantized: false,
         prompt,
         tokens,
+        certificate: existing_certificate,
     };
     write_meta(&path, &artifact)?;
     Ok(artifact)
@@ -189,6 +197,7 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
     if layers.is_empty() {
         anyhow::bail!("cannot save empty quantized KV cache");
     }
+    let existing_certificate = read_certificate(&path).ok().flatten();
     let num_layers = layers.len();
     let num_tokens = layers[0].1.dim(2)?;
     let dtype = target_dtype.to_string();
@@ -215,6 +224,7 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
         quantized: true,
         prompt,
         tokens,
+        certificate: existing_certificate,
     };
     write_meta(&path, &artifact)?;
     Ok(artifact)
@@ -298,6 +308,7 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
             quantized: false,
             prompt: None,
             tokens: None,
+            certificate: None,
         },
     ))
 }
@@ -431,6 +442,7 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
         quantized,
         prompt: None,
         tokens: None,
+        certificate: None,
     })
 }
 

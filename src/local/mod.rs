@@ -1,4 +1,5 @@
 pub mod benchmark;
+pub mod certificate;
 pub mod continuation;
 pub mod diag;
 pub mod infer;
