@@ -66,20 +66,43 @@ fn source_rope_from_certificate(path: &Path) -> Result<Option<RopeConfig>> {
         .transpose()
 }
 
+/// Reject unsupported `rope_type` aliases anywhere in a scaling object,
+/// including case variants and nested objects/arrays. Only `llama3` has the
+/// semantics this mapper implements; absence is legacy Llama3-style scaling.
+fn validate_rope_types(value: &serde_json::Value) -> Result<()> {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (key, child) in fields {
+                let normalized = key.to_ascii_lowercase();
+                if normalized == "rope_type" || normalized == "ropetype" {
+                    match child.as_str() {
+                        Some("llama3") => {}
+                        Some(other) => bail!(
+                            "unsupported rope_type {other:?} in source certificate; supported types: llama3 (scaling without rope_type is treated as legacy llama3)"
+                        ),
+                        None => bail!(
+                            "invalid rope_type in source certificate: expected a string; supported types: llama3"
+                        ),
+                    }
+                }
+                validate_rope_types(child)?;
+            }
+            Ok(())
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                validate_rope_types(item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn rope_config_from_certificate(rope: &RopeCertificate) -> Result<RopeConfig> {
     let rope_scaling = match rope.rope_scaling.as_ref() {
         Some(value) => {
-            if let Some(rope_type) = value.get("rope_type") {
-                match rope_type.as_str() {
-                    Some("llama3") => {}
-                    Some(other) => bail!(
-                        "unsupported rope_type {other:?} in source certificate; supported types: llama3 (scaling without rope_type is treated as legacy llama3)"
-                    ),
-                    None => bail!(
-                        "invalid rope_type in source certificate: expected a string; supported types: llama3"
-                    ),
-                }
-            }
+            validate_rope_types(value)?;
             Some(
                 serde_json::from_value::<RopeScaling>(value.clone())
                     .context("invalid rope_scaling in source certificate")?,
@@ -363,7 +386,7 @@ mod tests {
 
     #[test]
     fn rope_config_rejects_unsupported_rope_types() {
-        for rope_type in ["default", "dynamic"] {
+        for rope_type in ["default", "dynamic", "linear", "experimental-scaling"] {
             let cert = rope_certificate_with_scaling(llama3_scaling(Some(rope_type)));
             let err = rope_config_from_certificate(&cert).unwrap_err();
             let message = err.to_string();
@@ -388,6 +411,52 @@ mod tests {
             let cert = rope_certificate_with_scaling(scaling);
             assert_eq!(rope_config_from_certificate(&cert).unwrap(), rope_config());
         }
+    }
+
+    #[test]
+    fn rope_config_rejects_case_variant_rope_type_key() {
+        let mut scaling = llama3_scaling(None);
+        scaling["RopeType"] = json!("default");
+        let cert = rope_certificate_with_scaling(scaling);
+        let err = rope_config_from_certificate(&cert).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("unsupported rope_type"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("default"), "error misses type: {message}");
+    }
+
+    #[test]
+    fn rope_config_rejects_nested_rope_type_key() {
+        let mut scaling = llama3_scaling(None);
+        scaling["meta"] = json!({"rope_type": "dynamic"});
+        let cert = rope_certificate_with_scaling(scaling);
+        let err = rope_config_from_certificate(&cert).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("unsupported rope_type"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("dynamic"), "error misses type: {message}");
+    }
+
+    #[test]
+    fn rope_config_accepts_nested_llama3_and_absent_rope_type_keys() {
+        let mut nested = llama3_scaling(None);
+        nested["meta"] = json!({"rope_type": "llama3", "note": "still llama3"});
+        nested["items"] = json!([{"rope_type": "llama3"}]);
+        assert_eq!(
+            rope_config_from_certificate(&rope_certificate_with_scaling(nested)).unwrap(),
+            rope_config()
+        );
+
+        let mut absent = llama3_scaling(None);
+        absent["items"] = json!([{"factor": 4.0}]);
+        assert_eq!(
+            rope_config_from_certificate(&rope_certificate_with_scaling(absent)).unwrap(),
+            rope_config()
+        );
     }
 
     #[test]
