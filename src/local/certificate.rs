@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::local::kv_io::{self, read_meta, write_meta};
@@ -8,6 +8,19 @@ use crate::models::{Cache, KVCache};
 
 /// Version of the compatibility certificate schema written by this build.
 pub const CERTIFICATE_SCHEMA: u8 = 1;
+
+/// Refuse to overwrite an artifact that already carries a verification claim:
+/// saving transformed tensors would leave the old certificate attached to new
+/// data if writing the replacement certificate failed.
+pub(crate) fn ensure_output_is_not_certified(path: &Path) -> Result<()> {
+    if read_certificate(path)?.is_some() {
+        bail!(
+            "refusing to overwrite already certified artifact at {}; use a new output path or scrub its certificate first",
+            path.display()
+        );
+    }
+    Ok(())
+}
 
 /// Versioned compatibility certificate stored in a KV artifact's JSON sidecar.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

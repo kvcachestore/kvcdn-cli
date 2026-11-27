@@ -3,7 +3,7 @@ use crate::hosted::api::{ApiClient, UploadMeta};
 use crate::hosted::prefix::{content_digest, prefix_hashes};
 use crate::hosted::transfer::{HttpTransfer, Transfer};
 use crate::local::certificate::{self, Provenance};
-use crate::local::kv_io;
+use crate::local::kv_io::{self, KVArtifact};
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -41,14 +41,22 @@ pub(crate) fn ignored_lineage_flags_warning(
     }
 }
 
-/// A sidecar-declared delta keeps its kind even with an explicit `--parent`.
-/// Ordinary artifacts are marked as derivatives only when `--parent` is given.
-fn artifact_kind_for_upload(artifact_kind: &str, parent: Option<&str>) -> Option<String> {
-    if artifact_kind == "delta" {
-        Some("delta".to_string())
-    } else {
-        parent.map(|_| "derived".to_string())
+/// Deltas are local-only: hosted downloads have no sidecar, so a remote delta
+/// would lose its base identity, and upload dedup does not bind `base_digest`.
+/// Users must upload the reconstructed `apply` output instead.
+fn reject_delta_upload(artifact: &KVArtifact) -> Result<()> {
+    if artifact.artifact_kind == "delta" {
+        bail!(
+            "delta artifacts are local-only and cannot be uploaded; run `kvcdn apply` and upload the reconstructed artifact instead"
+        );
     }
+    Ok(())
+}
+
+/// Ordinary artifacts with an explicit --parent are derivatives, as before
+/// delta artifacts existed.
+fn artifact_kind_for_parent(parent: Option<&str>) -> Option<String> {
+    parent.map(|_| "derived".to_string())
 }
 
 pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
@@ -69,6 +77,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     // Read artifact metadata, then hash and upload the file using a single handle.
     let artifact = kv_io::read_kv_metadata(path)
         .with_context(|| format!("failed to read artifact metadata from {path}"))?;
+    reject_delta_upload(&artifact)?;
 
     let mut certificate = certificate::read_certificate(path)
         .with_context(|| format!("failed to read certificate from {path}"))?;
@@ -131,7 +140,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         visibility: args.visibility.clone(),
         certificate,
         parent_artifact_id: args.parent.clone(),
-        artifact_kind: artifact_kind_for_upload(&artifact.artifact_kind, args.parent.as_deref()),
+        artifact_kind: artifact_kind_for_parent(args.parent.as_deref()),
         content_digest: Some(digest),
         prefix_64: prefixes.prefix_64,
         prefix_256: prefixes.prefix_256,
@@ -181,21 +190,46 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn artifact_of_kind(kind: &str) -> KVArtifact {
+        KVArtifact {
+            model_name: "test-model".to_string(),
+            num_layers: 1,
+            num_tokens: 1,
+            dtype: "F16".to_string(),
+            storage_dtype: Some("F16".to_string()),
+            nbytes: 1,
+            quantized: false,
+            prompt: None,
+            tokens: None,
+            certificate: None,
+            base_digest: None,
+            artifact_kind: kind.to_string(),
+        }
+    }
+
     #[test]
-    fn sidecar_delta_kind_is_forwarded_without_overriding_parent() {
-        assert_eq!(
-            artifact_kind_for_upload("delta", None).as_deref(),
-            Some("delta")
+    fn upload_refuses_delta_artifact() {
+        let err = reject_delta_upload(&artifact_of_kind("delta"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("local-only"),
+            "deltas must not be uploaded, got: {err}"
         );
-        assert_eq!(
-            artifact_kind_for_upload("delta", Some("parent-123")).as_deref(),
-            Some("delta")
+        assert!(
+            err.contains("apply"),
+            "error should direct users to the apply output, got: {err}"
         );
-        assert_eq!(artifact_kind_for_upload("artifact", None), None);
+        assert!(reject_delta_upload(&artifact_of_kind("artifact")).is_ok());
+    }
+
+    #[test]
+    fn ordinary_parent_marks_derived() {
         assert_eq!(
-            artifact_kind_for_upload("artifact", Some("parent-123")).as_deref(),
+            artifact_kind_for_parent(Some("parent-123")).as_deref(),
             Some("derived")
         );
+        assert_eq!(artifact_kind_for_parent(None), None);
     }
 
     #[test]
