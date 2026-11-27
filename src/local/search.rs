@@ -174,6 +174,8 @@ mod tests {
             prompt: None,
             tokens: Some(tokens),
             certificate: None,
+            base_digest: None,
+            artifact_kind: crate::local::kv_io::default_artifact_kind(),
         }
     }
 
