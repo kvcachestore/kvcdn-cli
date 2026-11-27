@@ -110,14 +110,14 @@ impl KVArtifact {
     }
 }
 
-fn write_meta<P: AsRef<Path>>(path: P, artifact: &KVArtifact) -> Result<()> {
+pub(crate) fn write_meta<P: AsRef<Path>>(path: P, artifact: &KVArtifact) -> Result<()> {
     let meta_path = KVArtifact::meta_path(&path);
     let bytes = serde_json::to_vec_pretty(artifact)?;
     fs::write(&meta_path, bytes).with_context(|| format!("writing {}", meta_path.display()))?;
     Ok(())
 }
 
-fn read_meta<P: AsRef<Path>>(path: P) -> Result<Option<KVArtifact>> {
+pub(crate) fn read_meta<P: AsRef<Path>>(path: P) -> Result<Option<KVArtifact>> {
     let meta_path = KVArtifact::meta_path(&path);
     if !meta_path.exists() {
         return Ok(None);
@@ -127,6 +127,24 @@ fn read_meta<P: AsRef<Path>>(path: P) -> Result<Option<KVArtifact>> {
     let artifact: KVArtifact =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", meta_path.display()))?;
     Ok(Some(artifact))
+}
+
+/// A previous certificate is only still valid if it describes the artifact
+/// about to be written. Otherwise it must be dropped rather than carried over
+/// as contradictory metadata.
+fn certificate_matches_artifact(
+    certificate: &Certificate,
+    model_name: &str,
+    dtype: &str,
+    storage_dtype: Option<&str>,
+    quantized: bool,
+    num_layers: usize,
+) -> bool {
+    certificate.model_name == model_name
+        && certificate.dtype == dtype
+        && certificate.storage_dtype.as_deref() == storage_dtype
+        && certificate.quantized == quantized
+        && certificate.kv_layout.num_layers == num_layers
 }
 
 pub fn save_kv<P: AsRef<Path>>(cache: &KVCache, path: P, model_name: &str) -> Result<KVArtifact> {
@@ -143,12 +161,23 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
     if cache.is_empty() {
         anyhow::bail!("cannot save empty KV cache");
     }
-    // Re-saving an artifact must not drop a certificate already attached to
-    // its sidecar.
-    let existing_certificate = read_certificate(&path).ok().flatten();
     let num_layers = cache.len();
     let num_tokens = cache[0].0.dim(2)?;
     let dtype = format!("{:?}", cache[0].0.dtype());
+    let storage_dtype = Some(dtype.clone());
+    // Re-saving preserves a certificate only while it still describes this
+    // artifact. Malformed sidecars surface as errors instead of being silently
+    // overwritten.
+    let existing_certificate = read_certificate(&path)?.filter(|certificate| {
+        certificate_matches_artifact(
+            certificate,
+            model_name,
+            &dtype,
+            storage_dtype.as_deref(),
+            false,
+            num_layers,
+        )
+    });
 
     let mut tensors: HashMap<String, Tensor> = HashMap::new();
     for (i, (k, v)) in cache.iter().enumerate() {
@@ -163,8 +192,8 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
         model_name: model_name.to_string(),
         num_layers,
         num_tokens,
-        dtype: dtype.clone(),
-        storage_dtype: Some(dtype),
+        dtype,
+        storage_dtype,
         nbytes,
         quantized: false,
         prompt,
@@ -197,11 +226,20 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
     if layers.is_empty() {
         anyhow::bail!("cannot save empty quantized KV cache");
     }
-    let existing_certificate = read_certificate(&path).ok().flatten();
     let num_layers = layers.len();
     let num_tokens = layers[0].1.dim(2)?;
     let dtype = target_dtype.to_string();
-    let storage_dtype = format!("{:?}", layers[0].1.dtype());
+    let storage_dtype = Some(format!("{:?}", layers[0].1.dtype()));
+    let existing_certificate = read_certificate(&path)?.filter(|certificate| {
+        certificate_matches_artifact(
+            certificate,
+            model_name,
+            &dtype,
+            storage_dtype.as_deref(),
+            true,
+            num_layers,
+        )
+    });
 
     let mut tensors: HashMap<String, Tensor> = HashMap::new();
     for (i, (k_s, k_q, v_s, v_q)) in layers.iter().enumerate() {
@@ -219,7 +257,7 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
         num_layers,
         num_tokens,
         dtype,
-        storage_dtype: Some(storage_dtype),
+        storage_dtype,
         nbytes,
         quantized: true,
         prompt,
