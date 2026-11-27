@@ -180,6 +180,40 @@ pub struct MapArgs {
     pub experimental: bool,
 }
 
+/// Create a delta artifact: the per-layer tensor difference between two caches.
+///
+/// Requires an identical layout (num_layers, num_kv_heads, head_dim, dtype) and
+/// token count. This is not arbitrary cache blending or reordering.
+#[derive(Parser)]
+pub struct DeltaArgs {
+    /// Path to the exact base KV artifact the delta is relative to.
+    #[arg(long)]
+    pub base: String,
+    /// Path to the target KV artifact (same layout and token count as the base).
+    #[arg(long)]
+    pub target: String,
+    /// Path to write the delta artifact (and its JSON sidecar).
+    #[arg(long)]
+    pub out: String,
+}
+
+/// Apply a delta artifact to its exact base artifact.
+///
+/// Requires an identical layout (num_layers, num_kv_heads, head_dim, dtype) and
+/// token count. This is not arbitrary cache blending or reordering.
+#[derive(Parser)]
+pub struct ApplyArgs {
+    /// Path to the exact base KV artifact the delta was derived from.
+    #[arg(long)]
+    pub base: String,
+    /// Path to the delta artifact to apply.
+    #[arg(long)]
+    pub delta: String,
+    /// Path to write the reconstructed KV artifact (and its JSON sidecar).
+    #[arg(long)]
+    pub out: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +327,37 @@ mod tests {
         assert!(!args.hosted);
         assert_eq!(args.tree, None);
         assert_eq!(args.tree_tokens, 32);
+    }
+
+    #[test]
+    fn delta_and_apply_args_parse_long_flags() {
+        let delta = DeltaArgs::try_parse_from([
+            "kvcdn",
+            "--base",
+            "base.kv",
+            "--target",
+            "target.kv",
+            "--out",
+            "delta.kv",
+        ])
+        .unwrap();
+        assert_eq!(delta.base, "base.kv");
+        assert_eq!(delta.target, "target.kv");
+        assert_eq!(delta.out, "delta.kv");
+
+        let apply = ApplyArgs::try_parse_from([
+            "kvcdn",
+            "--base",
+            "base.kv",
+            "--delta",
+            "delta.kv",
+            "--out",
+            "applied.kv",
+        ])
+        .unwrap();
+        assert_eq!(apply.base, "base.kv");
+        assert_eq!(apply.delta, "delta.kv");
+        assert_eq!(apply.out, "applied.kv");
     }
 
     #[test]

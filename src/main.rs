@@ -1,9 +1,9 @@
 use anyhow::Result;
 use clap::Parser;
 use kvcdn::cli::{
-    AdminArgs, ApiKeyArgs, BenchmarkArgs, DeleteArgs, DiagArgs, DownloadArgs, InferArgs, ListArgs,
-    LoginArgs, LogoutArgs, MapArgs, PlotArgs, QuantArgs, QuotaArgs, SearchArgs, UploadArgs,
-    VerifyArgs, WhoamiArgs,
+    AdminArgs, ApiKeyArgs, ApplyArgs, BenchmarkArgs, DeleteArgs, DeltaArgs, DiagArgs, DownloadArgs,
+    InferArgs, ListArgs, LoginArgs, LogoutArgs, MapArgs, PlotArgs, QuantArgs, QuotaArgs,
+    SearchArgs, UploadArgs, VerifyArgs, WhoamiArgs,
 };
 use kvcdn::cli::{AdminCommand, ApiKeyCommand};
 use kvcdn::telemetry::{self, TelemetryEvent};
@@ -30,6 +30,10 @@ enum Cli {
     Quant(QuantArgs),
     /// Experimental: map a KV artifact into a same-family target model.
     Map(MapArgs),
+    /// Create a delta between two caches with identical layouts and token counts (not blending or reordering).
+    Delta(DeltaArgs),
+    /// Apply a delta to its exact base cache with the same layout and token count (not blending or reordering).
+    Apply(ApplyArgs),
     /// Authenticate with the hosted KVCDN service.
     Login(LoginArgs),
     /// Remove stored OIDC tokens and API key.
@@ -64,6 +68,8 @@ fn command_name(cli: &Cli) -> &'static str {
         Cli::Plot(_) => "plot",
         Cli::Quant(_) => "quant",
         Cli::Map(_) => "map",
+        Cli::Delta(_) => "delta",
+        Cli::Apply(_) => "apply",
         Cli::Login(_) => "login",
         Cli::Logout(_) => "logout",
         Cli::ApiKey(_) => "api-key",
@@ -92,6 +98,8 @@ fn run_command(cli: Cli) -> Result<()> {
         ),
         Cli::Quant(args) => local::quant::run(args),
         Cli::Map(args) => local::map::run(args),
+        Cli::Delta(args) => local::delta::run(&args.base, &args.target, &args.out),
+        Cli::Apply(args) => local::delta::apply(&args.base, &args.delta, &args.out),
         Cli::Login(args) => hosted::login::run(args),
         Cli::Logout(args) => hosted::logout::run(args),
         Cli::ApiKey(args) => match args.command {
@@ -217,6 +225,47 @@ mod tests {
                 assert_eq!(args.query, "hello");
             }
             _ => panic!("expected Search subcommand"),
+        }
+    }
+
+    #[test]
+    fn cli_delta_and_apply_dispatch_with_long_flags() {
+        for (argv, expected_command) in [
+            (
+                vec![
+                    "kvcdn",
+                    "delta",
+                    "--base",
+                    "missing-base.kv",
+                    "--target",
+                    "missing.kv",
+                    "--out",
+                    "delta.kv",
+                ],
+                "delta",
+            ),
+            (
+                vec![
+                    "kvcdn",
+                    "apply",
+                    "--base",
+                    "missing-base.kv",
+                    "--delta",
+                    "missing.kv",
+                    "--out",
+                    "applied.kv",
+                ],
+                "apply",
+            ),
+        ] {
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let name = command_name(&cli);
+            assert_eq!(name, expected_command);
+            let err = run_command(cli).unwrap_err().to_string();
+            assert!(
+                err.contains("loading base"),
+                "unexpected error for {expected_command}: {err}"
+            );
         }
     }
 

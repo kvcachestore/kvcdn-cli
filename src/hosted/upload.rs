@@ -41,6 +41,16 @@ pub(crate) fn ignored_lineage_flags_warning(
     }
 }
 
+/// A sidecar-declared delta keeps its kind even with an explicit `--parent`.
+/// Ordinary artifacts are marked as derivatives only when `--parent` is given.
+fn artifact_kind_for_upload(artifact_kind: &str, parent: Option<&str>) -> Option<String> {
+    if artifact_kind == "delta" {
+        Some("delta".to_string())
+    } else {
+        parent.map(|_| "derived".to_string())
+    }
+}
+
 pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let cfg = Config::load(
         args.api_url,
@@ -121,7 +131,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         visibility: args.visibility.clone(),
         certificate,
         parent_artifact_id: args.parent.clone(),
-        artifact_kind: args.parent.as_ref().map(|_| "derived".to_string()),
+        artifact_kind: artifact_kind_for_upload(&artifact.artifact_kind, args.parent.as_deref()),
         content_digest: Some(digest),
         prefix_64: prefixes.prefix_64,
         prefix_256: prefixes.prefix_256,
@@ -170,6 +180,23 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_delta_kind_is_forwarded_without_overriding_parent() {
+        assert_eq!(
+            artifact_kind_for_upload("delta", None).as_deref(),
+            Some("delta")
+        );
+        assert_eq!(
+            artifact_kind_for_upload("delta", Some("parent-123")).as_deref(),
+            Some("delta")
+        );
+        assert_eq!(artifact_kind_for_upload("artifact", None), None);
+        assert_eq!(
+            artifact_kind_for_upload("artifact", Some("parent-123")).as_deref(),
+            Some("derived")
+        );
+    }
 
     #[test]
     fn dedup_warning_only_when_lineage_flags_were_supplied() {

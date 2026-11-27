@@ -115,6 +115,8 @@ mod tests {
             prompt: None,
             tokens: Some(vec![1, 2, 3, 0x0102_0304]),
             certificate: None,
+            base_digest: None,
+            artifact_kind: crate::local::kv_io::default_artifact_kind(),
         }
     }
 

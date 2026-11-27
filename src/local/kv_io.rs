@@ -82,6 +82,12 @@ pub fn parse_quant_dtype(s: &str) -> Result<QuantDtype> {
     s.parse::<QuantDtype>()
 }
 
+/// Default kind recorded in sidecars. Kept as a function so serde can fill in
+/// this field when reading sidecars written before artifact kinds existed.
+pub fn default_artifact_kind() -> String {
+    "artifact".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KVArtifact {
     pub model_name: String,
@@ -100,6 +106,14 @@ pub struct KVArtifact {
     /// Optional versioned compatibility certificate.
     #[serde(default)]
     pub certificate: Option<Certificate>,
+    /// SHA-256 of the exact base artifact file this delta was derived from.
+    /// Absent for ordinary artifacts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_digest: Option<String>,
+    /// Kind of artifact: `"artifact"` (default), `"delta"`, etc. Older
+    /// sidecars deserialize as ordinary artifacts.
+    #[serde(default = "default_artifact_kind")]
+    pub artifact_kind: String,
 }
 
 impl KVArtifact {
@@ -199,9 +213,39 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
         prompt,
         tokens,
         certificate: existing_certificate,
+        base_digest: None,
+        artifact_kind: default_artifact_kind(),
     };
     write_meta(&path, &artifact)?;
     Ok(artifact)
+}
+
+/// Write an already-transformed KV cache without rescaling, dequantizing, or
+/// re-quantizing its tensors. The supplied sidecar metadata is written as-is.
+///
+/// Deltas use this path so that the stored tensors are exactly the tensor
+/// differences that `delta::apply` will add back. An existing certificate must
+/// never be silently carried onto transformed tensors, and a malformed
+/// sidecar must block the write just as it does for the other save paths.
+pub fn save_raw_kv<P: AsRef<Path>>(cache: &KVCache, path: P, artifact: &KVArtifact) -> Result<()> {
+    if cache.is_empty() {
+        anyhow::bail!("cannot save empty KV cache");
+    }
+    if read_certificate(&path)?.is_some() {
+        anyhow::bail!(
+            "refusing to overwrite an artifact with a certificate at {}",
+            path.as_ref().display()
+        );
+    }
+
+    let mut tensors: HashMap<String, Tensor> = HashMap::new();
+    for (i, (k, v)) in cache.iter().enumerate() {
+        tensors.insert(format!("k_{i}"), k.clone());
+        tensors.insert(format!("v_{i}"), v.clone());
+    }
+
+    candle_core::safetensors::save(&tensors, &path)?;
+    write_meta(&path, artifact)
 }
 
 /// Save a KV cache that has already been split into per-layer quantized
@@ -263,6 +307,8 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
         prompt,
         tokens,
         certificate: existing_certificate,
+        base_digest: None,
+        artifact_kind: default_artifact_kind(),
     };
     write_meta(&path, &artifact)?;
     Ok(artifact)
@@ -347,6 +393,8 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
             prompt: None,
             tokens: None,
             certificate: None,
+            base_digest: None,
+            artifact_kind: default_artifact_kind(),
         },
     ))
 }
@@ -481,6 +529,8 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
         prompt: None,
         tokens: None,
         certificate: None,
+        base_digest: None,
+        artifact_kind: default_artifact_kind(),
     })
 }
 
@@ -661,6 +711,52 @@ mod tests {
         assert_eq!(artifact.dtype, "I8");
         assert_eq!(artifact.storage_dtype.as_deref(), Some("U8"));
         assert!(artifact.quantized);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_sidecar_defaults_to_ordinary_artifact_kind() -> Result<()> {
+        let legacy = r#"{
+            "model_name": "legacy-model",
+            "num_layers": 1,
+            "num_tokens": 4,
+            "dtype": "F16",
+            "storage_dtype": "F16",
+            "nbytes": 100,
+            "quantized": false
+        }"#;
+        let artifact: KVArtifact = serde_json::from_str(legacy)?;
+        assert_eq!(artifact.artifact_kind, "artifact");
+        assert_eq!(artifact.base_digest, None);
+        Ok(())
+    }
+
+    #[test]
+    fn save_raw_kv_writes_supplied_metadata_and_refuses_certified_paths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("raw.kv");
+        let cache = make_cache(2, 5);
+        let mut artifact = save_kv(&cache, &path, "test-model")?;
+        artifact.model_name = "supplied-model".to_string();
+        artifact.artifact_kind = "delta".to_string();
+
+        save_raw_kv(&cache, &path, &artifact)?;
+        assert_eq!(read_meta(&path)?, Some(artifact.clone()));
+
+        let cert = Certificate::from_layers(&cache, "test-model", "F16", Some("F16"), false)?;
+        crate::local::certificate::write_certificate(&path, &cert)?;
+        let err = save_raw_kv(&cache, &path, &artifact)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("certificate"),
+            "certified paths must be protected, got: {err}"
+        );
+
+        let err = save_raw_kv(&Vec::new(), dir.path().join("empty.kv"), &artifact)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("empty"), "unexpected error: {err}");
         Ok(())
     }
 
