@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::core::common::format_size;
-use crate::hosted::api::{ApiClient, ArtifactMeta};
+use crate::hosted::api::ApiClient;
 use crate::hosted::status::verification_status;
 use anyhow::{Context, Result};
 
@@ -85,6 +85,7 @@ pub fn run(args: crate::cli::ListArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hosted::api::ArtifactMeta;
 
     fn artifact_with_certificate(certificate: Option<serde_json::Value>) -> ArtifactMeta {
         let mut value = serde_json::json!({

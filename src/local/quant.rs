@@ -625,7 +625,7 @@ mod tests {
         let quantized = crate::local::kv_quant::quantize_kv(&cache)?;
         let q_art = kv_io::save_quantized_kv(
             &quantized,
-            &dir.path().join("quantized.kv"),
+            dir.path().join("quantized.kv"),
             "test-model",
             kv_io::QuantDtype::Float(DType::F16),
         )?;

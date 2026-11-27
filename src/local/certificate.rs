@@ -370,7 +370,7 @@ mod tests {
         let path = dir.path().join("legacy.kv");
         fs::write(dir.path().join("legacy.kv.json"), legacy)?;
         assert_eq!(read_certificate(&path)?, None);
-        assert_eq!(read_certificate(&dir.path().join("missing.kv"))?, None);
+        assert_eq!(read_certificate(dir.path().join("missing.kv"))?, None);
         Ok(())
     }
 
