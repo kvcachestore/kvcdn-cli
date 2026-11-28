@@ -94,6 +94,10 @@ pub struct BenchmarkArgs {
     /// Path to a text file containing the long context to prefill.
     #[arg(long)]
     pub context_file: Option<String>,
+    /// Path to an unquantized .kv artifact to load and time end to end.
+    /// The artifact length is used; --lengths and --context-file cannot be combined with this flag.
+    #[arg(long)]
+    pub artifact: Option<String>,
     /// Question appended to the context to trigger continuation generation.
     #[arg(
         long,
