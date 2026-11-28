@@ -5,7 +5,9 @@ use crate::local::certificate::{CERTIFICATE_SCHEMA, Certificate, Verification};
 
 /// Only a strict `token_exact` claim for this exact Artifact counts as
 /// verification. Prefix matches, mappings, deltas, logit deltas, future
-/// schemas, and inconsistent token counts are never evidence.
+/// schemas, and claims exceeding the Artifact's token count are never evidence.
+/// A smaller count is valid: verify/quant record the compared continuation
+/// length, not the Artifact's full token count.
 pub(crate) fn token_exact_passes(
     certificate: Option<&Certificate>,
     artifact_tokens: usize,
@@ -24,7 +26,7 @@ fn strict_claim(claim: &Verification, artifact_tokens: usize) -> bool {
     claim.method == "token_exact"
         && claim.passed
         && claim.tokens > 0
-        && claim.tokens == artifact_tokens
+        && claim.tokens <= artifact_tokens
         && claim.max_abs_logit_delta == 0.0
 }
 
@@ -111,10 +113,12 @@ mod tests {
     }
 
     #[test]
-    fn token_count_must_match_the_artifact() {
+    fn token_count_must_be_within_the_artifact() {
         let cert = certificate(CERTIFICATE_SCHEMA, Verification::token_exact(16, true));
         assert!(!token_exact_passes(Some(&cert), 15));
-        assert!(!token_exact_passes(Some(&cert), 17));
+        // verify/quant record the compared continuation length, which may be
+        // shorter than the Artifact's full token count.
+        assert!(token_exact_passes(Some(&cert), 17));
     }
 
     #[test]
@@ -138,6 +142,13 @@ mod tests {
 
         let valid = certificate(CERTIFICATE_SCHEMA, Verification::token_exact(16, true));
         let forwarded = forwarded_certificate(Some(&valid), 16).expect("forwarded certificate");
+        assert_eq!(
+            forwarded.verification,
+            Some(Verification::token_exact(16, true))
+        );
+
+        let partial = certificate(CERTIFICATE_SCHEMA, Verification::token_exact(16, true));
+        let forwarded = forwarded_certificate(Some(&partial), 128).expect("forwarded certificate");
         assert_eq!(
             forwarded.verification,
             Some(Verification::token_exact(16, true))
