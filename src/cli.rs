@@ -94,6 +94,10 @@ pub struct BenchmarkArgs {
     /// Path to a text file containing the long context to prefill.
     #[arg(long)]
     pub context_file: Option<String>,
+    /// Path to an unquantized .kv artifact to load and time end to end.
+    /// The artifact length is used; --lengths and --context-file cannot be combined with this flag.
+    #[arg(long, conflicts_with_all = ["lengths", "context_file"])]
+    pub artifact: Option<String>,
     /// Question appended to the context to trigger continuation generation.
     #[arg(
         long,
@@ -120,6 +124,23 @@ pub struct PlotArgs {
     /// Maximum reuse count N to plot on the x-axis.
     #[arg(long, default_value_t = 1000)]
     pub max_n: usize,
+}
+
+/// Experimental: losslessly encode a raw F16/BF16 KV artifact.
+#[derive(Parser, Debug)]
+pub struct CompressArgs {
+    /// Path to the input KV artifact.
+    #[arg(long)]
+    pub input: String,
+    /// Path to write the compressed KV artifact.
+    #[arg(long)]
+    pub output: String,
+    /// Lossless representation: zstd (default) or loomkv-lite.
+    #[arg(long, default_value = "zstd")]
+    pub codec: String,
+    /// Required acknowledgement that this codec is experimental.
+    #[arg(long)]
+    pub experimental: bool,
 }
 
 /// Quantize a KV artifact and run optional token-exact verification.
@@ -251,6 +272,42 @@ mod tests {
     fn quant_args_target_dtype_still_works() {
         let args = QuantArgs::try_parse_from(["kvcdn", "--target-dtype", "F16"]).unwrap();
         assert_eq!(args.target_dtype, "F16");
+    }
+
+    #[test]
+    fn benchmark_artifact_parses_alone() {
+        let args = BenchmarkArgs::try_parse_from(["kvcdn", "--artifact", "context.kv"]).unwrap();
+        assert_eq!(args.artifact.as_deref(), Some("context.kv"));
+        assert_eq!(args.lengths, None);
+        assert_eq!(args.context_file, None);
+    }
+
+    #[test]
+    fn benchmark_artifact_conflicts_with_lengths() {
+        let err = BenchmarkArgs::try_parse_from([
+            "kvcdn",
+            "--artifact",
+            "context.kv",
+            "--lengths",
+            "128,256",
+        ])
+        .err()
+        .expect("--artifact and --lengths must conflict");
+        assert!(err.to_string().contains("cannot be used with"), "{err}");
+    }
+
+    #[test]
+    fn benchmark_artifact_conflicts_with_context_file() {
+        let err = BenchmarkArgs::try_parse_from([
+            "kvcdn",
+            "--artifact",
+            "context.kv",
+            "--context-file",
+            "context.txt",
+        ])
+        .err()
+        .expect("--artifact and --context-file must conflict");
+        assert!(err.to_string().contains("cannot be used with"), "{err}");
     }
 
     #[test]

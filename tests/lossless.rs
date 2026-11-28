@@ -1,0 +1,191 @@
+use anyhow::Result;
+use candle_core::{DType, Device, Tensor};
+use half::{bf16, f16};
+use kvcdn::local::certificate::{Certificate, write_certificate};
+use kvcdn::local::compress::compress_file;
+use kvcdn::local::compress::{CodecChoice, compress_file_with_codec};
+use kvcdn::local::kv_io::{load_kv, save_kv_with_meta};
+use kvcdn::local::lossless::{CODEC_NAME, CODEC_VERSION, StorageCodec, decode_cache, encode_cache};
+use kvcdn::local::zstd_codec::{ZSTD_CODEC_NAME, decode_bytes, encode_bytes};
+
+fn f16_bits(tensor: &Tensor) -> Result<Vec<u16>> {
+    Ok(tensor
+        .reshape((tensor.elem_count(),))?
+        .to_vec1::<f16>()?
+        .iter()
+        .map(|x| x.to_bits())
+        .collect())
+}
+
+fn bf16_bits(tensor: &Tensor) -> Result<Vec<u16>> {
+    Ok(tensor
+        .reshape((tensor.elem_count(),))?
+        .to_vec1::<bf16>()?
+        .iter()
+        .map(|x| x.to_bits())
+        .collect())
+}
+
+fn skewed_f16() -> Result<Vec<(Tensor, Tensor)>> {
+    let device = Device::Cpu;
+    let values: Vec<f32> = (0..512)
+        .map(|i| match i % 16 {
+            0 => -1.0,
+            1 => 2.0,
+            2 => 0.5,
+            _ => 0.0,
+        })
+        .collect();
+    let k = Tensor::from_vec(values.clone(), (1, 2, 128, 2), &device)?.to_dtype(DType::F16)?;
+    let v = Tensor::from_vec(values, (1, 2, 128, 2), &device)?.to_dtype(DType::F16)?;
+    Ok(vec![(k, v)])
+}
+
+#[test]
+fn f16_roundtrip_is_byte_exact() -> Result<()> {
+    let cache = skewed_f16()?;
+    let expected = f16_bits(&cache[0].0)?;
+
+    let (encoded, codec) = encode_cache(&cache)?;
+    assert_eq!(codec.name, CODEC_NAME);
+    assert_eq!(codec.version, CODEC_VERSION);
+    assert_eq!(codec.dtype, "F16");
+
+    let decoded = decode_cache(&encoded, &codec)?;
+    let actual = f16_bits(&decoded[0].0)?;
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
+fn bf16_roundtrip_is_byte_exact() -> Result<()> {
+    let device = Device::Cpu;
+    let values: Vec<f32> = (0..256)
+        .map(|i| match i % 8 {
+            0 => 1.0,
+            1 => -2.0,
+            2 => 0.25,
+            _ => 0.0,
+        })
+        .collect();
+    let k = Tensor::from_vec(values.clone(), (1, 2, 64, 2), &device)?.to_dtype(DType::BF16)?;
+    let v = Tensor::from_vec(values, (1, 2, 64, 2), &device)?.to_dtype(DType::BF16)?;
+    let cache = vec![(k, v)];
+
+    let expected = bf16_bits(&cache[0].1)?;
+
+    let (encoded, codec) = encode_cache(&cache)?;
+    assert_eq!(codec.dtype, "BF16");
+    let decoded = decode_cache(&encoded, &codec)?;
+    let actual = bf16_bits(&decoded[0].1)?;
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
+fn digest_mismatch_is_rejected() -> Result<()> {
+    let cache = skewed_f16()?;
+    let (encoded, mut codec) = encode_cache(&cache)?;
+    codec.codebook_digest = "deadbeef".to_string();
+
+    let err =
+        decode_cache(&encoded, &codec).expect_err("decoder must reject a codec digest mismatch");
+    assert!(err.to_string().contains("digest"));
+    Ok(())
+}
+
+#[test]
+fn compressed_artifact_loads_back_byte_exact() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("raw.kv");
+    let output = dir.path().join("compressed.kv");
+    let cache = skewed_f16()?;
+    let expected = f16_bits(&cache[0].0)?;
+    save_kv_with_meta(&cache, &input, "test-model", None, None)?;
+
+    let artifact = compress_file(&input, &output)?;
+    let codec = artifact
+        .certificate
+        .as_ref()
+        .and_then(|cert| cert.storage_codec.as_ref())
+        .expect("compressed artifact has codec metadata");
+    assert_eq!(codec.name, ZSTD_CODEC_NAME);
+    assert_eq!(artifact.dtype, "F16");
+    assert!(!artifact.quantized);
+
+    let (decoded, _) = load_kv(&output, &Device::Cpu)?;
+    assert_eq!(f16_bits(&decoded[0].0)?, expected);
+    assert_eq!(f16_bits(&decoded[0].1)?, f16_bits(&cache[0].1)?);
+    Ok(())
+}
+
+#[test]
+fn loomkv_reference_artifact_loads_back_byte_exact() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("raw.kv");
+    let output = dir.path().join("loomkv.kv");
+    let cache = skewed_f16()?;
+    save_kv_with_meta(&cache, &input, "test-model", None, None)?;
+
+    let artifact = compress_file_with_codec(&input, &output, CodecChoice::LoomKv)?;
+    let codec = artifact
+        .certificate
+        .as_ref()
+        .and_then(|cert| cert.storage_codec.as_ref())
+        .expect("compressed artifact has codec metadata");
+    assert_eq!(codec.name, CODEC_NAME);
+
+    let (decoded, _) = load_kv(&output, &Device::Cpu)?;
+    assert_eq!(f16_bits(&decoded[0].0)?, f16_bits(&cache[0].0)?);
+    Ok(())
+}
+
+#[test]
+fn raw_resave_drops_stale_codec_certificate() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("raw.kv");
+    let cache = skewed_f16()?;
+    let artifact = save_kv_with_meta(&cache, &path, "test-model", None, None)?;
+    let mut cert = Certificate::from_layers(
+        &cache,
+        "test-model",
+        &artifact.dtype,
+        artifact.storage_dtype.as_deref(),
+        false,
+    )?;
+    cert.storage_codec = Some(StorageCodec {
+        name: CODEC_NAME.to_string(),
+        version: CODEC_VERSION,
+        dtype: "F16".to_string(),
+        codebook_digest: "stale".to_string(),
+    });
+    write_certificate(&path, &cert)?;
+
+    let artifact = save_kv_with_meta(&cache, &path, "test-model", None, None)?;
+    assert!(
+        artifact.certificate.is_none(),
+        "raw bytes must not inherit codec metadata"
+    );
+    Ok(())
+}
+
+#[test]
+fn zstd_payload_digest_mismatch_is_rejected() -> Result<()> {
+    let (payload, mut codec) = encode_bytes(b"safetensors bytes", "F16")?;
+    assert_eq!(codec.name, ZSTD_CODEC_NAME);
+    codec.codebook_digest = "deadbeef".to_string();
+
+    let err = decode_bytes(&payload, &codec).expect_err("decoder must reject a bad digest");
+    assert!(err.to_string().contains("digest"));
+    Ok(())
+}
+
+#[test]
+fn unsupported_float_dtype_is_rejected() -> Result<()> {
+    let device = Device::Cpu;
+    let k = Tensor::from_vec(vec![1.0f32; 16], (1, 2, 4, 2), &device)?;
+    let v = Tensor::from_vec(vec![0.0f32; 16], (1, 2, 4, 2), &device)?;
+    let err = encode_cache(&vec![(k, v)]).expect_err("F32 is outside the reference codec scope");
+    assert!(err.to_string().contains("unsupported"));
+    Ok(())
+}
