@@ -16,5 +16,6 @@ pub mod search;
 pub(crate) mod status;
 pub mod token_store;
 pub mod transfer;
+pub(crate) mod truth;
 pub mod upload;
 pub mod whoami;
