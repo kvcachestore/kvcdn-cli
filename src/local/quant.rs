@@ -11,6 +11,7 @@ use crate::local::certificate::{self, Certificate, Provenance, Verification};
 use crate::local::continuation::generate;
 use crate::local::kv_io;
 use crate::local::kv_quant::quantize_kv;
+use crate::local::markers;
 use crate::local::prefill::prefill;
 use crate::local::tokenize::{context_of_length, encode, encode_for_cache};
 use crate::models::KVCache;
@@ -35,8 +36,8 @@ fn quant_certificate(
         source: None,
         license: None,
         transform_chain: vec!["quant".to_string()],
-        prompt_stored: certificate::prompt_state(art.prompt.is_some(), art.tokens.is_some(), None)
-            .0,
+        prompt_stored: markers::from_options(art.prompt.as_deref(), art.tokens.as_deref(), None)
+            .prompt_stored,
         scrubbed: false,
     });
     Ok(cert)

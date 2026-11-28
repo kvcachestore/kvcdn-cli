@@ -10,6 +10,7 @@ use crate::local::certificate::{
     self, Certificate, Provenance, read_certificate, write_certificate,
 };
 use crate::local::kv_io::{KVArtifact, load_kv, save_kv_with_meta, save_raw_kv, write_meta};
+use crate::local::markers;
 use crate::models::KVCache;
 
 /// The layout fields a delta must match exactly. Deltas never blend, reorder,
@@ -303,7 +304,7 @@ pub fn run<P: AsRef<Path>, Q: AsRef<Path>, R: AsRef<Path>>(
         &artifact,
         base_certificate.as_ref(),
         "delta",
-        certificate::prompt_state(false, false, None).0,
+        markers::observed(false, false, None).prompt_stored,
     )?;
     write_certificate(out_path, &certificate)?;
 
@@ -386,12 +387,12 @@ pub fn apply<P: AsRef<Path>, Q: AsRef<Path>, R: AsRef<Path>>(
         base_artifact.tokens.clone(),
     )?;
 
-    let applied_prompt_stored = certificate::prompt_state(
-        base_artifact.prompt.is_some(),
-        !base_artifact.tokens.as_deref().unwrap_or(&[]).is_empty(),
+    let applied_prompt_stored = markers::from_options(
+        base_artifact.prompt.as_deref(),
+        base_artifact.tokens.as_deref(),
         None,
     )
-    .0;
+    .prompt_stored;
     let certificate = transformed_certificate(
         &applied_cache,
         &artifact,
@@ -654,6 +655,35 @@ mod tests {
             "restoring prompt text must set prompt_stored even without token IDs"
         );
         assert!(!provenance.scrubbed);
+        Ok(())
+    }
+
+    #[test]
+    fn apply_marks_empty_token_vector_as_stored_prompt_data() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base_path = dir.path().join("empty_base.kv");
+        let target_path = dir.path().join("empty_target.kv");
+        let delta_path = dir.path().join("empty_delta.kv");
+        let applied_path = dir.path().join("empty_applied.kv");
+        let base = deterministic_cache(1, 4, 2, 4, 0.0);
+        let target = deterministic_cache(1, 4, 2, 4, 8.0);
+        save_kv_with_meta(&base, &base_path, "test-model", None, Some(Vec::new()))?;
+        save_kv_with_meta(&target, &target_path, "test-model", None, None)?;
+
+        run(&base_path, &target_path, &delta_path)?;
+        apply(&base_path, &delta_path, &applied_path)?;
+
+        let (_, applied_artifact) = load_kv(&applied_path, &Device::Cpu)?;
+        assert_eq!(applied_artifact.tokens, Some(Vec::new()));
+        let provenance = applied_artifact
+            .certificate
+            .as_ref()
+            .and_then(|cert| cert.provenance.as_ref())
+            .expect("apply provenance");
+        assert!(
+            provenance.prompt_stored,
+            "presence of an empty token vector must still set the marker"
+        );
         Ok(())
     }
 
