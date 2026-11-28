@@ -13,6 +13,7 @@ candle-transformers = "0.10.2"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6.1", features = ["derive", "env"] }
 dirs = "6"
+half = "2.7.1"
 hex = "0.4"
 hf-hub = "0.5.0"
 indicatif = "0.18"
@@ -25,6 +26,7 @@ sha2 = "0.10"
 tiny_http = "0.12"
 tokenizers = "0.23.1"
 toml = "0.8"
+zstd = "0.13.3"
 plotters = { version = "0.3.7", default-features = false, features = ["bitmap_backend", "bitmap_encoder", "line_series", "ab_glyph"] }
 fontdb = "0.16"
 url = "2.5"

@@ -1,9 +1,9 @@
 use anyhow::Result;
 use clap::Parser;
 use kvcdn::cli::{
-    AdminArgs, ApiKeyArgs, ApplyArgs, AuditArgs, BenchmarkArgs, DeleteArgs, DeltaArgs, DiagArgs,
-    DownloadArgs, InferArgs, ListArgs, LoginArgs, LogoutArgs, MapArgs, PlotArgs, QuantArgs,
-    QuotaArgs, ScrubArgs, SearchArgs, UploadArgs, VerifyArgs, WhoamiArgs,
+    AdminArgs, ApiKeyArgs, ApplyArgs, AuditArgs, BenchmarkArgs, CompressArgs, DeleteArgs,
+    DeltaArgs, DiagArgs, DownloadArgs, InferArgs, ListArgs, LoginArgs, LogoutArgs, MapArgs,
+    PlotArgs, QuantArgs, QuotaArgs, ScrubArgs, SearchArgs, UploadArgs, VerifyArgs, WhoamiArgs,
 };
 use kvcdn::cli::{AdminCommand, ApiKeyCommand};
 use kvcdn::telemetry::{self, TelemetryEvent};
@@ -28,6 +28,8 @@ enum Cli {
     Plot(PlotArgs),
     /// Quantize a KV artifact and optionally verify accuracy.
     Quant(QuantArgs),
+    /// Experimental: losslessly compress a raw KV artifact.
+    Compress(CompressArgs),
     /// Experimental: map a KV artifact into a same-family target model.
     Map(MapArgs),
     /// Create a delta between two caches with identical layouts and token counts (not blending or reordering).
@@ -71,6 +73,7 @@ fn command_name(cli: &Cli) -> &'static str {
         Cli::Benchmark(_) => "benchmark",
         Cli::Plot(_) => "plot",
         Cli::Quant(_) => "quant",
+        Cli::Compress(_) => "compress",
         Cli::Map(_) => "map",
         Cli::Delta(_) => "delta",
         Cli::Apply(_) => "apply",
@@ -103,6 +106,7 @@ fn run_command(cli: Cli) -> Result<()> {
             &args.model,
         ),
         Cli::Quant(args) => local::quant::run(args),
+        Cli::Compress(args) => local::compress::run(args),
         Cli::Map(args) => local::map::run(args),
         Cli::Delta(args) => local::delta::run(&args.base, &args.target, &args.out),
         Cli::Apply(args) => local::delta::apply(&args.base, &args.delta, &args.out),
@@ -196,6 +200,27 @@ mod tests {
             about.contains("does not remove information encoded in KV tensors"),
             "scrub help must state its sidecar-only scope, got: {about}"
         );
+    }
+
+    #[test]
+    fn compress_args_default_to_zstd() {
+        let cli = Cli::try_parse_from([
+            "kvcdn",
+            "compress",
+            "--input",
+            "in.kv",
+            "--output",
+            "out.kv",
+            "--experimental",
+        ])
+        .unwrap();
+        match cli {
+            Cli::Compress(args) => {
+                assert_eq!(args.codec, "zstd");
+                assert!(args.experimental);
+            }
+            _ => panic!("expected Compress subcommand"),
+        }
     }
 
     #[test]

@@ -1,0 +1,2 @@
+tokens,prefill_s,kv_attn_s,kv_mb,prefill_gflops,speedup_compute,artifact_load_s,resident_step_s,speedup_e2e,context_source
+140,181.6398,15.02883,16.06,228.0,12.09,0.00510,14.69485,12.36,artifact_tokens

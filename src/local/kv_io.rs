@@ -9,7 +9,9 @@ use candle_core::{DType, Device, Tensor};
 use serde::{Deserialize, Serialize};
 
 use crate::local::certificate::{Certificate, Provenance, read_certificate};
+use crate::local::lossless::{self, EncodedCache};
 use crate::local::markers;
+use crate::local::zstd_codec::{self, ZSTD_PAYLOAD_TENSOR};
 use crate::models::KVCache;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -176,6 +178,7 @@ fn certificate_matches_artifact(
         && certificate.dtype == dtype
         && certificate.storage_dtype.as_deref() == storage_dtype
         && certificate.quantized == quantized
+        && certificate.storage_codec.is_none()
         && certificate.kv_layout.num_layers == num_layers
 }
 
@@ -308,6 +311,26 @@ pub(crate) fn write_quantized_tensors<P: AsRef<Path>>(
     Ok(())
 }
 
+/// Write losslessly encoded tensor bytes only, leaving sidecar values to the
+/// safe transform write Module.
+pub(crate) fn write_encoded_tensors<P: AsRef<Path>>(encoded: &EncodedCache, path: P) -> Result<()> {
+    if encoded.layers.is_empty() {
+        anyhow::bail!("cannot save an empty encoded KV cache");
+    }
+    let tensors = encoded.to_u8_tensors(&Device::Cpu)?;
+    candle_core::safetensors::save(&tensors, path)?;
+    Ok(())
+}
+
+/// Write a whole-artifact zstd payload as a single U8 safetensors tensor.
+pub(crate) fn write_codec_payload_tensors<P: AsRef<Path>>(payload: &[u8], path: P) -> Result<()> {
+    let tensor = Tensor::from_vec(payload.to_vec(), (payload.len(),), &Device::Cpu)?;
+    let mut tensors = HashMap::new();
+    tensors.insert(ZSTD_PAYLOAD_TENSOR.to_string(), tensor);
+    candle_core::safetensors::save(&tensors, path)?;
+    Ok(())
+}
+
 /// Write an already-transformed KV cache without rescaling, dequantizing, or
 /// re-quantizing its tensors. The supplied sidecar metadata is written as-is.
 ///
@@ -421,10 +444,33 @@ fn dequantize_tensor(scale: &Tensor, q: &Tensor, target_dtype: DType) -> Result<
 
 pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVArtifact)> {
     let path = path.as_ref();
-    let data = candle_core::safetensors::load(path, device)?;
+    let mut data = candle_core::safetensors::load(path, device)?;
 
     // Prefer metadata sidecar; fall back to inference for legacy artifacts.
     let meta = read_meta(path)?;
+    let storage_codec = read_certificate(path)?.and_then(|cert| cert.storage_codec);
+
+    if let Some(payload) = data.get(ZSTD_PAYLOAD_TENSOR) {
+        let codec = storage_codec
+            .as_ref()
+            .context("zstd artifact has no storage codec certificate")?;
+        let compressed = payload.to_vec1::<u8>()?;
+        let raw = zstd_codec::decode_bytes(&compressed, codec)?;
+        data = candle_core::safetensors::load_buffer(&raw, device)?;
+    }
+
+    if data.contains_key("k_0_codec") {
+        let encoded = EncodedCache::from_u8_tensors(&data)?;
+        let codec = storage_codec.context("encoded artifact has no storage codec certificate")?;
+        let decoded = lossless::decode_cache(&encoded, &codec)?;
+        let layers = decoded
+            .into_iter()
+            .map(|(k, v)| Ok((k.to_device(device)?, v.to_device(device)?)))
+            .collect::<Result<_>>()?;
+        let artifact = meta.context("encoded artifact requires a JSON sidecar")?;
+        return Ok((layers, artifact));
+    }
+
     let quantized = meta
         .as_ref()
         .map(|m| m.quantized)
@@ -884,6 +930,7 @@ mod tests {
             dtype: "F16".to_string(),
             storage_dtype: Some("F16".to_string()),
             quantized: false,
+            storage_codec: None,
             verification: Some(Verification::token_exact(3, true)),
             provenance: Some(Provenance {
                 source: None,
@@ -942,6 +989,7 @@ mod tests {
             dtype: "F16".to_string(),
             storage_dtype: Some("F16".to_string()),
             quantized: false,
+            storage_codec: None,
             verification: Some(crate::local::certificate::Verification::token_exact(
                 3, true,
             )),
