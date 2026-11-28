@@ -40,13 +40,13 @@ pub struct UploadMeta {
     pub scrubbed: bool,
 }
 
+/// The Portal mirrors `id`/`model_name` as `artifact_id`/`name`, while older
+/// backends send only one spelling of each. One wire shape accepts both without
+/// serde's duplicate-field error when both spellings are present.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "ArtifactMetaWire")]
 pub struct ArtifactMeta {
-    /// The production API returns `id`; older backends returned `artifact_id`.
-    #[serde(alias = "id")]
     pub artifact_id: String,
-    /// The production API returns `model_name`; older backends returned `name`.
-    #[serde(alias = "model_name")]
     pub name: String,
     #[serde(default)]
     pub size_bytes: u64,
@@ -68,6 +68,57 @@ pub struct ArtifactMeta {
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<Certificate>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ArtifactMetaWire {
+    #[serde(default)]
+    artifact_id: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    model_name: Option<String>,
+    #[serde(default)]
+    size_bytes: u64,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    dtype: String,
+    #[serde(default)]
+    storage_dtype: Option<String>,
+    #[serde(default)]
+    num_tokens: usize,
+    #[serde(default)]
+    num_layers: usize,
+    #[serde(default)]
+    quantized: bool,
+    #[serde(default)]
+    visibility: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    certificate: Option<Certificate>,
+}
+
+impl From<ArtifactMetaWire> for ArtifactMeta {
+    fn from(wire: ArtifactMetaWire) -> Self {
+        Self {
+            artifact_id: wire.artifact_id.or(wire.id).unwrap_or_default(),
+            name: wire.name.or(wire.model_name).unwrap_or_default(),
+            size_bytes: wire.size_bytes,
+            sha256: wire.sha256,
+            dtype: wire.dtype,
+            storage_dtype: wire.storage_dtype,
+            num_tokens: wire.num_tokens,
+            num_layers: wire.num_layers,
+            quantized: wire.quantized,
+            visibility: wire.visibility,
+            created_at: wire.created_at,
+            certificate: wire.certificate,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -479,6 +530,24 @@ mod tests {
     use crate::hosted::credential_store::StaticCredentialStore;
     use crate::hosted::token_store::Tokens;
     use chrono::{Duration as ChronoDuration, Utc};
+
+    #[test]
+    fn artifact_meta_accepts_production_shape_with_mirrored_fields() {
+        let json = r#"{"id":"a1","artifact_id":"a1","model_name":"m","name":"m","num_tokens":4}"#;
+        let meta: ArtifactMeta =
+            serde_json::from_str(json).expect("production list row must decode");
+        assert_eq!(meta.artifact_id, "a1");
+        assert_eq!(meta.name, "m");
+        assert_eq!(meta.num_tokens, 4);
+    }
+
+    #[test]
+    fn artifact_meta_accepts_legacy_shape() {
+        let json = r#"{"artifact_id":"old","name":"legacy","num_tokens":2}"#;
+        let meta: ArtifactMeta = serde_json::from_str(json).expect("legacy list row must decode");
+        assert_eq!(meta.artifact_id, "old");
+        assert_eq!(meta.name, "legacy");
+    }
 
     #[test]
     fn api_client_refreshes_expired_token_and_initiates_upload() {
