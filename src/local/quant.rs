@@ -144,13 +144,26 @@ pub fn run_quant_pipeline_with_meta(
     }
 
     let quantized = quantize_kv(cache)?;
-    let q_art = kv_io::save_quantized_kv_with_meta(
-        &quantized,
-        &output_path,
-        &args.model,
-        target_dtype,
-        prompt,
-        tokens,
+    let dtype = target_dtype.to_string();
+    let storage_dtype = format!("{:?}", quantized[0].1.dtype());
+    let num_tokens = quantized[0].1.dim(2)?;
+    // Quantized tensors are transformed tensors: the safe write operation
+    // drops any earlier claim before bytes land and writes derived values once.
+    let q_art = crate::local::transform_write::write_transformed_files(
+        crate::local::transform_write::TransformSpec {
+            output: &output_path,
+            inputs: &[&input_path],
+            model_name: &args.model,
+            dtype: &dtype,
+            storage_dtype: Some(&storage_dtype),
+            quantized: true,
+            num_tokens,
+            prompt,
+            tokens,
+            artifact_kind: kv_io::default_artifact_kind(),
+            base_digest: None,
+        },
+        crate::local::transform_write::Tensors::Quantized(&quantized),
     )?;
 
     let dequant_dtype = match target_dtype {
@@ -512,6 +525,42 @@ mod tests {
             result.event.compression_ratio,
             expected
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_discards_stale_verification_on_the_output_path() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("artifact.kv");
+        let output = dir.path().join("quantized.kv");
+        let cache = make_cache(2, 8, DType::F16);
+        let args = make_quant_args(
+            Some(input.to_str().unwrap()),
+            Some(output.to_str().unwrap()),
+            "F16",
+        );
+
+        // Seed the output with a plausible but stale passed claim matching the
+        // layout quant is about to write.
+        let quantized = crate::local::kv_quant::quantize_kv(&cache)?;
+        kv_io::save_quantized_kv(
+            &quantized,
+            &output,
+            "test-model",
+            kv_io::QuantDtype::Float(DType::F16),
+        )?;
+        let mut stale = Certificate::from_layers(&cache, "test-model", "F16", Some("F16"), true)?;
+        stale.verification = Some(Verification::token_exact(4, true));
+        certificate::write_certificate(&output, &stale)?;
+
+        let result = run_quant_pipeline(&cache, &args, kv_io::QuantDtype::Float(DType::F16))?;
+        let sidecar = kv_io::read_kv_metadata(&result.output_path)?;
+        assert!(
+            sidecar.certificate.is_none(),
+            "a stale claim survived newly written quantized tensors: {:?}",
+            sidecar.certificate
+        );
+        assert_eq!(sidecar.nbytes, fs::metadata(&result.output_path)?.len());
         Ok(())
     }
 

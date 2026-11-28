@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::local::certificate::{
     self, Certificate, Provenance, read_certificate, write_certificate,
 };
-use crate::local::kv_io::{KVArtifact, load_kv, save_kv_with_meta, save_raw_kv, write_meta};
+use crate::local::kv_io::{KVArtifact, load_kv};
+use crate::local::transform_write::{self, Tensors, TransformSpec};
 use crate::models::KVCache;
 
 /// The layout fields a delta must match exactly. Deltas never blend, reorder,
@@ -278,25 +279,24 @@ pub fn run<P: AsRef<Path>, Q: AsRef<Path>, R: AsRef<Path>>(
     // the dtype actually present in the written tensors, not the old sidecar.
     let storage_dtype = Some(format!("{:?}", delta_cache[0].0.dtype()));
 
-    let mut artifact = KVArtifact {
-        model_name: base_artifact.model_name.clone(),
-        num_layers: base_artifact.num_layers,
-        num_tokens: base_artifact.num_tokens,
-        dtype: base_artifact.dtype.clone(),
-        storage_dtype,
-        nbytes: base_artifact.nbytes,
-        quantized: false,
-        prompt: None,
-        tokens: None,
-        certificate: None,
-        base_digest: Some(base_digest.clone()),
-        artifact_kind: "delta".to_string(),
-    };
-    save_raw_kv(&delta_cache, out_path, &artifact)?;
-    // The sidecar written by save_raw_kv is supplied by the caller; refresh the
-    // derived byte count now that the delta file exists.
-    artifact.nbytes = std::fs::metadata(out_path)?.len();
-    write_meta(out_path, &artifact)?;
+    // One safe write discards any earlier claim before the delta tensors land
+    // and writes derived sidecar values (including nbytes) exactly once.
+    let artifact = transform_write::write_transformed_files(
+        TransformSpec {
+            output: out_path,
+            inputs: &[base_path, target_path],
+            model_name: &base_artifact.model_name,
+            dtype: &base_artifact.dtype,
+            storage_dtype: storage_dtype.as_deref(),
+            quantized: false,
+            num_tokens: base_artifact.num_tokens,
+            prompt: None,
+            tokens: None,
+            artifact_kind: "delta".to_string(),
+            base_digest: Some(base_digest.clone()),
+        },
+        Tensors::Raw(&delta_cache),
+    )?;
 
     let certificate = transformed_certificate(
         &delta_cache,
@@ -326,10 +326,6 @@ pub fn apply<P: AsRef<Path>, Q: AsRef<Path>, R: AsRef<Path>>(
     let base_path = base_path.as_ref();
     let delta_path = delta_path.as_ref();
     let out_path = out_path.as_ref();
-    // Never let save_kv_with_meta preserve a stale certificate on an output
-    // that is about to receive transformed tensors.
-    certificate::ensure_output_is_not_certified(out_path)?;
-
     let device = Device::Cpu;
     let (base_cache, base_artifact) = load_kv(base_path, &device)
         .with_context(|| format!("loading base {}", base_path.display()))?;
@@ -378,17 +374,28 @@ pub fn apply<P: AsRef<Path>, Q: AsRef<Path>, R: AsRef<Path>>(
         })
         .collect::<Result<_>>()?;
 
-    let artifact = save_kv_with_meta(
-        &applied_cache,
-        out_path,
-        &base_artifact.model_name,
-        base_artifact.prompt.clone(),
-        base_artifact.tokens.clone(),
+    // Exact-base validation above ran before any tensor transform; the safe
+    // write operation now clears earlier claims before bytes land.
+    let artifact = transform_write::write_transformed_files(
+        TransformSpec {
+            output: out_path,
+            inputs: &[base_path, delta_path],
+            model_name: &base_artifact.model_name,
+            dtype: &base_artifact.dtype,
+            storage_dtype: Some(base_artifact.dtype.as_str()),
+            quantized: false,
+            num_tokens: base_artifact.num_tokens,
+            prompt: base_artifact.prompt.clone(),
+            tokens: base_artifact.tokens.clone(),
+            artifact_kind: crate::local::kv_io::default_artifact_kind(),
+            base_digest: None,
+        },
+        Tensors::Raw(&applied_cache),
     )?;
 
     let applied_prompt_stored = certificate::prompt_state(
         base_artifact.prompt.is_some(),
-        !base_artifact.tokens.as_deref().unwrap_or(&[]).is_empty(),
+        base_artifact.tokens.is_some(),
         None,
     )
     .0;
@@ -418,9 +425,7 @@ mod tests {
     use crate::local::certificate::{
         Certificate, Provenance, RopeCertificate, Verification, write_certificate,
     };
-    use crate::local::kv_io::{
-        KVArtifact, QuantDtype, load_kv, save_kv_with_meta, save_quantized_kv,
-    };
+    use crate::local::kv_io::{QuantDtype, load_kv, save_kv_with_meta, save_quantized_kv};
     use crate::local::kv_quant;
     use crate::models::KVCache;
     use anyhow::Result;
@@ -764,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_refuses_to_overwrite_certified_output() -> Result<()> {
+    fn apply_discards_stale_verification_on_a_certified_output() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let base_path = dir.path().join("base.kv");
         let target_path = dir.path().join("target.kv");
@@ -778,23 +783,71 @@ mod tests {
 
         save_kv_with_meta(&base, &output_path, "test-model", None, None)?;
         write_certificate(&output_path, &over_claimed_certificate(&base)?)?;
-        let meta_path = KVArtifact::meta_path(&output_path);
-        let bytes_before = fs::read(&output_path)?;
-        let meta_before = fs::read(&meta_path)?;
 
-        let err = apply(&base_path, &delta_path, &output_path)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("already certified"),
-            "apply must refuse a certified output, got: {err}"
+        apply(&base_path, &delta_path, &output_path)?;
+        let applied = crate::local::kv_io::read_kv_metadata(&output_path)?;
+        let cert = applied.certificate.expect("fresh apply certificate");
+        assert_eq!(
+            cert.verification, None,
+            "an earlier claim must never survive rewritten tensors"
         );
         assert_eq!(
-            fs::read(&output_path)?,
-            bytes_before,
-            "tensor file was modified"
+            cert.provenance.as_ref().unwrap().transform_chain,
+            vec!["apply".to_string()]
         );
-        assert_eq!(fs::read(&meta_path)?, meta_before, "sidecar was modified");
+        assert_eq!(applied.nbytes, fs::metadata(&output_path)?.len());
+        Ok(())
+    }
+
+    #[test]
+    fn delta_create_discards_stale_verification_on_a_certified_output() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base_path = dir.path().join("base.kv");
+        let target_path = dir.path().join("target.kv");
+        let delta_path = dir.path().join("certified_delta.kv");
+        let base = deterministic_cache(2, 4, 2, 4, 0.0);
+        let target = deterministic_cache(2, 4, 2, 4, 8.0);
+        save_kv_with_meta(&base, &base_path, "test-model", None, None)?;
+        save_kv_with_meta(&target, &target_path, "test-model", None, None)?;
+        save_kv_with_meta(&base, &delta_path, "test-model", None, None)?;
+        write_certificate(&delta_path, &over_claimed_certificate(&base)?)?;
+
+        run(&base_path, &target_path, &delta_path)?;
+        let delta = crate::local::kv_io::read_kv_metadata(&delta_path)?;
+        let cert = delta.certificate.expect("fresh delta certificate");
+        assert_eq!(cert.verification, None);
+        assert_eq!(
+            delta.nbytes,
+            fs::metadata(&delta_path)?.len(),
+            "derived nbytes must be written once with the final sidecar"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn apply_validates_the_exact_base_before_writing_any_tensors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base_path = dir.path().join("base.kv");
+        let other_base = dir.path().join("other_base.kv");
+        let target_path = dir.path().join("target.kv");
+        let delta_path = dir.path().join("delta.kv");
+        let output_path = dir.path().join("never_written.kv");
+        let base = deterministic_cache(2, 4, 2, 4, 0.0);
+        let other = deterministic_cache(2, 4, 2, 4, 4.0);
+        let target = deterministic_cache(2, 4, 2, 4, 8.0);
+        save_kv_with_meta(&base, &base_path, "test-model", None, None)?;
+        save_kv_with_meta(&other, &other_base, "test-model", None, None)?;
+        save_kv_with_meta(&target, &target_path, "test-model", None, None)?;
+        run(&base_path, &target_path, &delta_path)?;
+
+        let err = apply(&other_base, &delta_path, &output_path)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("base digest mismatch"), "got: {err}");
+        assert!(
+            !output_path.exists(),
+            "no output may be written before exact-base validation"
+        );
         Ok(())
     }
 
