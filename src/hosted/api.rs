@@ -215,8 +215,16 @@ struct UploadExtraMetadata<'a> {
 
 impl<'a> From<&'a UploadMeta> for UploadInitRequest<'a> {
     fn from(meta: &'a UploadMeta) -> Self {
+        // The artifact name is a human label. Hosted prefix search filters by
+        // the model that produced the tensors, so send the certificate model
+        // when present rather than letting the Portal fall back to the name.
+        let model_name = meta
+            .certificate
+            .as_ref()
+            .map(|certificate| certificate.model_name.as_str())
+            .unwrap_or(&meta.name);
         Self {
-            model_name: &meta.name,
+            model_name,
             dtype: &meta.dtype,
             num_tokens: meta.num_tokens,
             visibility: &meta.visibility,
@@ -1011,6 +1019,27 @@ mod tests {
         assert!(meta_value.get("certificate").is_none());
         let request = serde_json::to_value(UploadInitRequest::from(&without)).unwrap();
         assert!(request["metadata"].get("certificate").is_none());
+    }
+
+    #[test]
+    fn upload_wire_sends_certificate_model_name_for_hosted_search() {
+        let mut meta_json = base_upload_meta_json();
+        meta_json["name"] = serde_json::json!("friendly-artifact-name");
+        let mut certificate = sample_certificate_json();
+        certificate["model_name"] = serde_json::json!("org/real-model");
+        meta_json["certificate"] = certificate;
+        let meta: UploadMeta = serde_json::from_value(meta_json).unwrap();
+
+        let request = serde_json::to_value(UploadInitRequest::from(&meta)).unwrap();
+        assert_eq!(request["model_name"], "org/real-model");
+        assert_eq!(request["metadata"]["name"], "friendly-artifact-name");
+    }
+
+    #[test]
+    fn upload_wire_sends_name_model_when_no_certificate() {
+        let meta: UploadMeta = serde_json::from_value(base_upload_meta_json()).unwrap();
+        let request = serde_json::to_value(UploadInitRequest::from(&meta)).unwrap();
+        assert_eq!(request["model_name"], "cert-model");
     }
 
     #[test]
