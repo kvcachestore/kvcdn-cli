@@ -1,4 +1,4 @@
-use crate::local::kv_io::KVArtifact;
+use crate::local::kv_io::{KVArtifact, SidecarPrefixHashes};
 use sha2::{Digest, Sha256};
 
 /// Token-ID fingerprints for the first N tokens of a prompt. These are only
@@ -31,6 +31,31 @@ pub(crate) fn prefix_hashes(tokens: &[u32]) -> PrefixHashes {
         prefix_64: fingerprint(64),
         prefix_256: fingerprint(256),
         prefix_512: fingerprint(512),
+    }
+}
+
+/// Prefix hashes for an artifact about to be uploaded. Verify artifacts carry
+/// raw token IDs; scrubbed artifacts carry only the fingerprints derived from
+/// those IDs before they were removed.
+pub(crate) fn artifact_prefix_hashes(artifact: &KVArtifact) -> PrefixHashes {
+    if let Some(tokens) = artifact.tokens.as_deref() {
+        return prefix_hashes(tokens);
+    }
+    match &artifact.prefix_hashes {
+        Some(SidecarPrefixHashes {
+            prefix_64,
+            prefix_256,
+            prefix_512,
+        }) => PrefixHashes {
+            prefix_64: prefix_64.clone(),
+            prefix_256: prefix_256.clone(),
+            prefix_512: prefix_512.clone(),
+        },
+        None => PrefixHashes {
+            prefix_64: None,
+            prefix_256: None,
+            prefix_512: None,
+        },
     }
 }
 
@@ -105,6 +130,7 @@ mod tests {
 
     fn sample_artifact() -> KVArtifact {
         KVArtifact {
+            prefix_hashes: None,
             model_name: "Qwen/Qwen3-0.6B".to_string(),
             num_layers: 28,
             num_tokens: 128,
@@ -163,6 +189,19 @@ mod tests {
         assert_eq!(hashes.prefix_64.as_deref(), Some(expected.as_str()));
         assert_eq!(hashes.prefix_256.as_deref(), Some(expected.as_str()));
         assert_eq!(hashes.prefix_512.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn artifact_prefix_hashes_use_sidecar_fingerprints_after_scrub() {
+        let mut artifact = sample_artifact();
+        let expected = prefix_hashes(artifact.tokens.as_deref().unwrap());
+        artifact.tokens = None;
+        artifact.prefix_hashes = Some(SidecarPrefixHashes {
+            prefix_64: expected.prefix_64.clone(),
+            prefix_256: expected.prefix_256.clone(),
+            prefix_512: expected.prefix_512.clone(),
+        });
+        assert_eq!(artifact_prefix_hashes(&artifact), expected);
     }
 
     #[test]

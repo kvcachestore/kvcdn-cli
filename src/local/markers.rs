@@ -78,6 +78,7 @@ mod tests {
 
     fn artifact_with_tokens(tokens: Option<Vec<u32>>, prompt: Option<String>) -> KVArtifact {
         KVArtifact {
+            prefix_hashes: None,
             model_name: "test-model".to_string(),
             num_layers: 1,
             num_tokens: tokens.as_ref().map_or(0, Vec::len),

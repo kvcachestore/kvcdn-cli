@@ -14,7 +14,7 @@ use crate::cli::{AuditArgs, ScrubArgs};
 use crate::local::certificate::{
     Certificate, Provenance, ensure_output_is_not_certified, write_certificate,
 };
-use crate::local::kv_io::{self, KVArtifact};
+use crate::local::kv_io::{self, KVArtifact, SidecarPrefixHashes};
 use crate::local::markers;
 use crate::local::transform_write::same_inode;
 
@@ -125,10 +125,22 @@ pub mod scrub {
         eprintln!(
             "warning: scrub removes sidecar prompt text and token IDs only; it does not remove information encoded in KV tensors"
         );
+        // Keep the token-ID fingerprints before dropping the raw token IDs.
+        // They let a scrubbed public artifact remain prefix-searchable without
+        // exposing the prompt tokens in the sidecar or on the wire.
+        let preserved_prefixes = artifact
+            .tokens
+            .as_deref()
+            .map(crate::hosted::prefix::prefix_hashes);
         let (cache, _) = kv_io::load_kv(input, &Device::Cpu)
             .with_context(|| format!("loading KV tensors from {}", input.display()))?;
         let mut written =
             kv_io::save_kv_with_meta(&cache, output, &artifact.model_name, None, None)?;
+        written.prefix_hashes = preserved_prefixes.map(|hashes| SidecarPrefixHashes {
+            prefix_64: hashes.prefix_64,
+            prefix_256: hashes.prefix_256,
+            prefix_512: hashes.prefix_512,
+        });
         written.base_digest = artifact.base_digest.clone();
         written.artifact_kind = artifact.artifact_kind.clone();
         kv_io::write_meta(output, &written)?;
@@ -226,6 +238,7 @@ mod tests {
 
     fn artifact(provenance: Option<Provenance>) -> KVArtifact {
         KVArtifact {
+            prefix_hashes: None,
             model_name: "test-model".to_string(),
             num_layers: 1,
             num_tokens: 3,
@@ -368,6 +381,14 @@ mod tests {
         let scrubbed = kv_io::read_kv_metadata(&output)?;
         assert_eq!(scrubbed.prompt, None, "sidecar prompt text must be removed");
         assert_eq!(scrubbed.tokens, None, "sidecar token IDs must be removed");
+        let expected_hashes = crate::hosted::prefix::prefix_hashes(&[1, 2, 3]);
+        let preserved = scrubbed
+            .prefix_hashes
+            .as_ref()
+            .expect("scrub must preserve prefix fingerprints");
+        assert_eq!(preserved.prefix_64, expected_hashes.prefix_64);
+        assert_eq!(preserved.prefix_256, expected_hashes.prefix_256);
+        assert_eq!(preserved.prefix_512, expected_hashes.prefix_512);
         let scrubbed_cert = scrubbed.certificate.as_ref().expect("scrubbed certificate");
         let provenance = scrubbed_cert
             .provenance
