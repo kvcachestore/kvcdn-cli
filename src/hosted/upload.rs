@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::hosted::api::{ApiClient, UploadMeta};
 use crate::hosted::prefix::{content_digest, prefix_hashes};
 use crate::hosted::transfer::{HttpTransfer, Transfer};
+use crate::hosted::truth;
 use crate::local::certificate::{self, Provenance};
 use crate::local::kv_io::{self, KVArtifact};
 use anyhow::{Context, Result, bail};
@@ -125,6 +126,8 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         hex::encode(hasher.finalize())
     };
 
+    // The Portal wire must not carry a claim the truth Module will not honor.
+    let certificate = truth::forwarded_certificate(certificate.as_ref(), artifact.num_tokens);
     let tokens = artifact.tokens.as_deref().unwrap_or(&[]);
     let prefixes = prefix_hashes(tokens);
     let digest = content_digest(&artifact, &sha256);
@@ -329,6 +332,55 @@ mod tests {
         let json = serde_json::to_value(&meta).unwrap();
         assert_eq!(json["prompt_stored"], true);
         assert_eq!(json["scrubbed"], false);
+    }
+
+    #[test]
+    fn upload_certificate_drops_a_forged_verification_before_wire_forwarding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("forged.kv");
+        let cert = Certificate {
+            schema: CERTIFICATE_SCHEMA,
+            model_name: "test-model".to_string(),
+            model_config_sha256: None,
+            tokenizer_sha256: None,
+            kv_layout: crate::local::certificate::KvLayout {
+                num_layers: 1,
+                num_kv_heads: 2,
+                head_dim: 8,
+            },
+            rope: None,
+            dtype: "F16".to_string(),
+            storage_dtype: Some("F16".to_string()),
+            quantized: false,
+            verification: Some(crate::local::certificate::Verification {
+                method: "prefix-match".to_string(),
+                passed: true,
+                tokens: 1,
+                max_abs_logit_delta: 0.0,
+            }),
+            provenance: None,
+        };
+        let cache = vec![(
+            candle_core::Tensor::zeros(
+                (1, 2, 1, 8),
+                candle_core::DType::F16,
+                &candle_core::Device::Cpu,
+            )
+            .unwrap(),
+            candle_core::Tensor::zeros(
+                (1, 2, 1, 8),
+                candle_core::DType::F16,
+                &candle_core::Device::Cpu,
+            )
+            .unwrap(),
+        )];
+        kv_io::save_kv_with_meta(&cache, &path, "test-model", None, None).unwrap();
+        certificate::write_certificate(&path, &cert).unwrap();
+        let read = certificate::read_certificate(&path).unwrap().unwrap();
+
+        let forwarded = crate::hosted::truth::forwarded_certificate(Some(&read), 1).unwrap();
+        assert_eq!(forwarded.verification, None);
+        assert_eq!(forwarded.model_name, "test-model");
     }
 
     #[test]

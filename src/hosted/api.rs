@@ -1,6 +1,7 @@
 use crate::config::Config;
 use crate::hosted::credential_store::{CredentialStore, Credentials, FileCredentialStore};
 use crate::hosted::token_store::Tokens;
+use crate::hosted::truth::forwarded_certificate;
 use crate::local::certificate::Certificate;
 use anyhow::{Context, Result, anyhow};
 use chrono::{Duration as ChronoDuration, Utc};
@@ -144,7 +145,7 @@ struct UploadExtraMetadata<'a> {
     num_layers: usize,
     quantized: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    certificate: Option<&'a Certificate>,
+    certificate: Option<Certificate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_artifact_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -176,7 +177,7 @@ impl<'a> From<&'a UploadMeta> for UploadInitRequest<'a> {
                 storage_dtype: meta.storage_dtype.as_deref(),
                 num_layers: meta.num_layers,
                 quantized: meta.quantized,
-                certificate: meta.certificate.as_ref(),
+                certificate: forwarded_certificate(meta.certificate.as_ref(), meta.num_tokens),
                 parent_artifact_id: meta.parent_artifact_id.as_deref(),
                 artifact_kind: meta.artifact_kind.as_deref(),
                 content_digest: meta.content_digest.as_deref(),
@@ -941,6 +942,35 @@ mod tests {
         assert!(meta_value.get("certificate").is_none());
         let request = serde_json::to_value(UploadInitRequest::from(&without)).unwrap();
         assert!(request["metadata"].get("certificate").is_none());
+    }
+
+    #[test]
+    fn upload_wire_drops_verification_that_is_not_token_exact() {
+        let mut meta_json = base_upload_meta_json();
+        let mut certificate = sample_certificate_json();
+        certificate["verification"]["method"] = serde_json::json!("prefix-match");
+        meta_json["certificate"] = certificate;
+        let meta: UploadMeta = serde_json::from_value(meta_json).unwrap();
+
+        let request = serde_json::to_value(UploadInitRequest::from(&meta)).unwrap();
+        assert!(
+            request["metadata"]["certificate"]["verification"]
+                .as_null()
+                .is_some(),
+            "forged verification reached the Portal wire: {request}"
+        );
+
+        let mut consistent = base_upload_meta_json();
+        consistent["num_tokens"] = serde_json::json!(8);
+        consistent["certificate"] = sample_certificate_json();
+        let inconsistent: UploadMeta = serde_json::from_value(consistent).unwrap();
+        let request = serde_json::to_value(UploadInitRequest::from(&inconsistent)).unwrap();
+        assert!(
+            request["metadata"]["certificate"]["verification"]
+                .as_null()
+                .is_some(),
+            "inconsistent token count reached the Portal wire: {request}"
+        );
     }
 
     #[test]
