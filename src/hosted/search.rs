@@ -3,13 +3,10 @@ use anyhow::{Context, Result};
 use crate::cli::SearchArgs;
 use crate::config::Config;
 use crate::hosted::api::{ApiClient, ArtifactMeta};
-use crate::hosted::prefix::prefix_hashes;
+use crate::hosted::search_contract::{self, QueryValues};
 use crate::hosted::status::verification_status;
 use crate::local::tokenize::encode_for_cache;
 use crate::models::engine::{load_tokenizer, resolve_revision};
-
-/// A prefix hash only means something when the query has at least 64 tokens.
-const MIN_PREFIX_QUERY_TOKENS: usize = 64;
 
 fn format_table(artifacts: &[ArtifactMeta]) -> String {
     let mut out = String::new();
@@ -34,23 +31,58 @@ fn format_json(artifacts: &[ArtifactMeta]) -> Result<String> {
     Ok(serde_json::to_string_pretty(artifacts)?)
 }
 
-/// Flags accepted by local search that have no effect in hosted mode.
-/// `tree_tokens` has a CLI default, so only an explicitly supplied flag warns.
-fn ignored_hosted_flags(args: &SearchArgs, raw_args: &[String]) -> Vec<&'static str> {
-    let mut ignored = Vec::new();
-    if args.tree.is_some() {
-        ignored.push("--tree");
+/// The single Adapter over the Portal Seam. Tokenization stays in the CLI: the
+/// Adapter only supplies a tokenizer and performs the Portal search. A test can
+/// inject a tokenizer while still dispatching through a real `ApiClient`
+/// pointed at a mock Portal.
+pub(crate) struct SearchAdapter<'a> {
+    client: &'a mut ApiClient,
+    tokenizer: Option<&'a tokenizers::Tokenizer>,
+}
+
+impl<'a> SearchAdapter<'a> {
+    pub(crate) fn new(client: &'a mut ApiClient) -> Self {
+        Self {
+            client,
+            tokenizer: None,
+        }
     }
-    if raw_args
-        .iter()
-        .any(|arg| arg == "--tree-tokens" || arg.starts_with("--tree-tokens="))
-    {
-        ignored.push("--tree-tokens");
+
+    #[cfg(test)]
+    pub(crate) fn with_tokenizer(
+        client: &'a mut ApiClient,
+        tokenizer: &'a tokenizers::Tokenizer,
+    ) -> Self {
+        Self {
+            client,
+            tokenizer: Some(tokenizer),
+        }
     }
-    if args.device.is_some() {
-        ignored.push("--device");
+
+    fn require_credentials(&mut self) -> Result<()> {
+        self.client
+            .require_credentials()
+            .context("hosted search authentication")
     }
-    ignored
+
+    fn tokenizer(&self, model: &str, revision: Option<&str>) -> Result<tokenizers::Tokenizer> {
+        match self.tokenizer {
+            Some(tokenizer) => Ok(tokenizer.clone()),
+            None => load_tokenizer(model, &resolve_revision(revision))
+                .with_context(|| format!("loading tokenizer for model {model}")),
+        }
+    }
+
+    fn search(&mut self, query: &QueryValues) -> Result<Vec<ArtifactMeta>> {
+        self.client
+            .search_artifacts(
+                &query.model,
+                query.prefix_64.as_deref(),
+                query.prefix_256.as_deref(),
+                query.prefix_512.as_deref(),
+            )
+            .context("failed to search hosted artifacts")
+    }
 }
 
 pub fn run(args: SearchArgs) -> Result<()> {
@@ -61,57 +93,25 @@ pub fn run(args: SearchArgs) -> Result<()> {
     }
 
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    for flag in ignored_hosted_flags(&args, &raw_args) {
-        eprintln!("warning: {flag} is ignored in hosted mode");
+    for warning in search_contract::warning_lines(&args, &raw_args) {
+        eprintln!("{warning}");
     }
 
     let mut client = ApiClient::new(cfg)?;
-    run_with_client(args, &mut client)
+    run_with_adapter(args, &mut SearchAdapter::new(&mut client))
 }
 
-pub(crate) fn run_with_client(args: SearchArgs, client: &mut ApiClient) -> Result<()> {
+/// One runner for local and injected Adapters. Query values and warning text
+/// come from the search contract Module; no runner re-derives either.
+pub(crate) fn run_with_adapter(args: SearchArgs, adapter: &mut SearchAdapter<'_>) -> Result<()> {
     // Authenticate before any tokenizer/network work so unauthenticated users
     // get a clear error immediately.
-    client
-        .require_credentials()
-        .context("hosted search authentication")?;
+    adapter.require_credentials()?;
 
-    let tokenizer = load_tokenizer(&args.model, &resolve_revision(args.revision.as_deref()))
-        .with_context(|| format!("loading tokenizer for model {}", args.model))?;
-    run_with_client_and_tokenizer(args, client, &tokenizer)
-}
-
-/// Shared implementation with an injectable tokenizer and API client so hash
-/// agreement can be tested without downloading model files.
-pub(crate) fn run_with_client_and_tokenizer(
-    args: SearchArgs,
-    client: &mut ApiClient,
-    tokenizer: &tokenizers::Tokenizer,
-) -> Result<()> {
-    client
-        .require_credentials()
-        .context("hosted search authentication")?;
-
-    let tokens = encode_for_cache(tokenizer, &args.query).context("encoding query")?;
-    if tokens.len() < MIN_PREFIX_QUERY_TOKENS {
-        anyhow::bail!(
-            "hosted prefix search requires at least 64 query tokens (got {})",
-            tokens.len()
-        );
-    }
-    let hashes = prefix_hashes(&tokens);
-    if hashes.prefix_64.is_none() && hashes.prefix_256.is_none() && hashes.prefix_512.is_none() {
-        anyhow::bail!("hosted prefix search requires at least 64 query tokens");
-    }
-
-    let artifacts = client
-        .search_artifacts(
-            &args.model,
-            hashes.prefix_64.as_deref(),
-            hashes.prefix_256.as_deref(),
-            hashes.prefix_512.as_deref(),
-        )
-        .context("failed to search hosted artifacts")?;
+    let tokenizer = adapter.tokenizer(&args.model, args.revision.as_deref())?;
+    let tokens = encode_for_cache(&tokenizer, &args.query).context("encoding query")?;
+    let query = search_contract::query_values(&args.model, &tokens)?;
+    let artifacts = adapter.search(&query)?;
 
     match args.format.as_str() {
         "json" => println!("{}", format_json(&artifacts)?),
@@ -136,6 +136,7 @@ mod tests {
     use crate::hosted::credential_store::{FailingCredentialStore, StaticCredentialStore};
     use crate::hosted::prefix::prefix_hashes;
     use crate::local::tokenize::{bos_tokenizer, encode, encode_for_cache};
+    use serde_json::json;
 
     fn artifact_with_certificate(certificate: Option<serde_json::Value>) -> ArtifactMeta {
         let mut value = serde_json::json!({
@@ -286,10 +287,13 @@ mod tests {
         let server = mockito::Server::new();
         let mut client = test_client(&server);
         let tokenizer = bos_tokenizer();
-        let err = run_with_client_and_tokenizer(search_args("hello"), &mut client, &tokenizer)
-            .unwrap_err();
+        let err = run_with_adapter(
+            search_args("hello"),
+            &mut SearchAdapter::with_tokenizer(&mut client, &tokenizer),
+        )
+        .unwrap_err();
         assert!(
-            err.to_string().contains("at least 64 query tokens"),
+            err.to_string().contains("at least 64"),
             "unexpected error: {err:#}"
         );
     }
@@ -317,7 +321,11 @@ mod tests {
             .create();
 
         let mut client = test_client(&server);
-        run_with_client_and_tokenizer(search_args(&query), &mut client, &tokenizer).unwrap();
+        run_with_adapter(
+            search_args(&query),
+            &mut SearchAdapter::with_tokenizer(&mut client, &tokenizer),
+        )
+        .unwrap();
         assert!(
             search.matched(),
             "search request did not carry the cached prefix hashes (base {base})"
@@ -358,9 +366,12 @@ mod tests {
         .unwrap();
         let mut client =
             ApiClient::with_credential_store(cfg, Box::new(FailingCredentialStore)).unwrap();
-        let err =
-            run_with_client_and_tokenizer(search_args("hello"), &mut client, &bos_tokenizer())
-                .unwrap_err();
+        let tokenizer = bos_tokenizer();
+        let err = run_with_adapter(
+            search_args("hello"),
+            &mut SearchAdapter::with_tokenizer(&mut client, &tokenizer),
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains("not logged in"),
             "unexpected error: {err:#}"
@@ -368,28 +379,52 @@ mod tests {
     }
 
     #[test]
-    fn ignored_hosted_flags_are_reported() {
-        let mut args = search_args("hello");
-        args.tree = Some(2);
-        args.device = Some(candle_core::Device::Cpu);
-        let raw = vec![
-            "--tree".to_string(),
-            "--tree-tokens=16".to_string(),
-            "--device".to_string(),
-            "cpu".to_string(),
-        ];
-        assert_eq!(
-            ignored_hosted_flags(&args, &raw),
-            vec!["--tree", "--tree-tokens", "--device"]
+    fn hosted_search_dispatches_through_one_adapter_to_a_mock_portal() {
+        let mut server = mockito::Server::new();
+        let tokenizer = bos_tokenizer();
+        let query = "a ".repeat(600);
+        let hashes = prefix_hashes(&encode_for_cache(&tokenizer, &query).unwrap());
+        let expected_query = format!(
+            "model=m&prefix_64={}&prefix_256={}&prefix_512={}",
+            hashes.prefix_64.as_deref().unwrap(),
+            hashes.prefix_256.as_deref().unwrap(),
+            hashes.prefix_512.as_deref().unwrap()
         );
-        assert_eq!(
-            ignored_hosted_flags(&args, &[]),
-            vec!["--tree", "--device"],
-            "tree_tokens must only warn when explicitly supplied"
-        );
+        let search = server
+            .mock("GET", "/api/v1/artifacts/search")
+            .match_query(mockito::Matcher::Exact(expected_query))
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({"artifacts": [{
+                    "id": "dispatched-1",
+                    "model_name": "m",
+                    "num_tokens": 256,
+                    "visibility": "private",
+                    "certificate": {
+                        "schema": 1,
+                        "model_name": "m",
+                        "kv_layout": {"num_layers": 1, "num_kv_heads": 4, "head_dim": 8},
+                        "dtype": "F16",
+                        "quantized": false,
+                        "verification": {
+                            "method": "token_exact", "passed": true,
+                            "tokens": 256, "max_abs_logit_delta": 0.0
+                        }
+                    }
+                }]})
+                .to_string(),
+            )
+            .create();
 
-        let plain = search_args("hello");
-        assert!(ignored_hosted_flags(&plain, &[]).is_empty());
+        let mut client = test_client(&server);
+        run_with_adapter(
+            search_args(&query),
+            &mut SearchAdapter::with_tokenizer(&mut client, &tokenizer),
+        )
+        .unwrap();
+        search.assert();
     }
 
     #[test]

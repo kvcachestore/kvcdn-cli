@@ -133,6 +133,20 @@ mod tests {
     }
 
     #[test]
+    fn prefix_digest_matches_the_portal_golden_vectors() {
+        // Shared verbatim with the Portal prefix tests: little-endian u32
+        // token IDs hashed with SHA-256, with no model or dtype identity.
+        assert_eq!(
+            token_digest(&[1, 2, 3]),
+            "4636993d3e1da4e9d6b8f87b79e8f7c6d018580d52661950eabc3845c5897a4d"
+        );
+        assert_eq!(
+            token_digest(&[7]),
+            "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b"
+        );
+    }
+
+    #[test]
     fn prefix_hash_truncates_to_64_256_and_512_tokens() {
         let tokens: Vec<u32> = (0..600).collect();
         let hashes = prefix_hashes(&tokens);
