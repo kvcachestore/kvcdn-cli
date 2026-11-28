@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::hosted::api::{ApiClient, UploadMeta};
-use crate::hosted::prefix::{content_digest, prefix_hashes};
+use crate::hosted::prefix::{artifact_prefix_hashes, content_digest};
 use crate::hosted::transfer::{HttpTransfer, Transfer};
 use crate::hosted::truth;
 use crate::local::certificate::{self, Provenance};
@@ -138,8 +138,7 @@ fn prepare_upload(spec: &UploadSpec) -> Result<PreparedUpload> {
 
     // The Portal wire must not carry a claim the truth Module will not honor.
     let certificate = truth::forwarded_certificate(certificate.as_ref(), artifact.num_tokens);
-    let tokens = artifact.tokens.as_deref().unwrap_or(&[]);
-    let prefixes = prefix_hashes(tokens);
+    let prefixes = artifact_prefix_hashes(&artifact);
     let digest = content_digest(&artifact, &sha256);
     let markers = crate::local::markers::from_artifact(&artifact, certificate.as_ref());
 
@@ -262,6 +261,7 @@ mod tests {
 
     fn artifact_of_kind(kind: &str) -> KVArtifact {
         KVArtifact {
+            prefix_hashes: None,
             model_name: "test-model".to_string(),
             num_layers: 1,
             num_tokens: 1,

@@ -159,6 +159,7 @@ pub(crate) fn write_transformed<W: TensorWriter, M: MetaWriter>(
         quantized: spec.quantized,
         prompt: spec.prompt,
         tokens: spec.tokens,
+        prefix_hashes: None,
         certificate: None,
         base_digest: spec.base_digest,
         artifact_kind: spec.artifact_kind,
