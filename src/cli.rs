@@ -163,6 +163,79 @@ pub struct QuantArgs {
     pub device: Option<candle_core::Device>,
 }
 
+/// Experimental: map a saved KV artifact into another same-family model.
+#[derive(Parser)]
+pub struct MapArgs {
+    /// Path to the source KV artifact.
+    #[arg(long)]
+    pub input: String,
+    /// Path to write the mapped KV artifact.
+    #[arg(long)]
+    pub output: String,
+    /// Hugging Face model identifier of the target model.
+    #[arg(long)]
+    pub target_model: String,
+    /// Acknowledge that cross-model mapping is experimental and unverified.
+    #[arg(long)]
+    pub experimental: bool,
+}
+
+/// Create a delta artifact: the per-layer tensor difference between two caches.
+///
+/// Requires an identical layout (num_layers, num_kv_heads, head_dim, dtype) and
+/// token count. This is not arbitrary cache blending or reordering.
+#[derive(Parser)]
+pub struct DeltaArgs {
+    /// Path to the exact base KV artifact the delta is relative to.
+    #[arg(long)]
+    pub base: String,
+    /// Path to the target KV artifact (same layout and token count as the base).
+    #[arg(long)]
+    pub target: String,
+    /// Path to write the delta artifact (and its JSON sidecar).
+    #[arg(long)]
+    pub out: String,
+}
+
+/// Apply a delta artifact to its exact base artifact.
+///
+/// Requires an identical layout (num_layers, num_kv_heads, head_dim, dtype) and
+/// token count. This is not arbitrary cache blending or reordering.
+#[derive(Parser)]
+pub struct ApplyArgs {
+    /// Path to the exact base KV artifact the delta was derived from.
+    #[arg(long)]
+    pub base: String,
+    /// Path to the delta artifact to apply.
+    #[arg(long)]
+    pub delta: String,
+    /// Path to write the reconstructed KV artifact (and its JSON sidecar).
+    #[arg(long)]
+    pub out: String,
+}
+
+/// Inspect an artifact sidecar for stored prompt text/tokens and unscrubbed markers.
+#[derive(Parser)]
+pub struct AuditArgs {
+    /// Path to the KV artifact to inspect (read-only).
+    #[arg(long)]
+    pub input: String,
+}
+
+/// Write a new artifact with sidecar prompt text and token IDs removed.
+///
+/// Scrub removes sidecar text only; it does not remove information encoded in
+/// KV tensors. The source artifact is left unchanged.
+#[derive(Parser)]
+pub struct ScrubArgs {
+    /// Path to the source KV artifact (left unchanged).
+    #[arg(long)]
+    pub input: String,
+    /// Path to write the scrubbed KV artifact (must not be already certified).
+    #[arg(long)]
+    pub output: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +251,35 @@ mod tests {
     fn quant_args_target_dtype_still_works() {
         let args = QuantArgs::try_parse_from(["kvcdn", "--target-dtype", "F16"]).unwrap();
         assert_eq!(args.target_dtype, "F16");
+    }
+
+    #[test]
+    fn upload_args_parse_lineage_flags() {
+        let args = UploadArgs::try_parse_from([
+            "kvcdn",
+            "context.kv",
+            "--name",
+            "derived-context",
+            "--parent",
+            "parent-123",
+            "--transform",
+            "quantize:I8",
+            "--source",
+            "source-model",
+            "--license",
+            "Apache-2.0",
+        ])
+        .unwrap();
+        assert_eq!(args.parent.as_deref(), Some("parent-123"));
+        assert_eq!(args.transform.as_deref(), Some("quantize:I8"));
+        assert_eq!(args.source.as_deref(), Some("source-model"));
+        assert_eq!(args.license.as_deref(), Some("Apache-2.0"));
+
+        let plain = UploadArgs::try_parse_from(["kvcdn", "context.kv", "--name", "plain"]).unwrap();
+        assert_eq!(plain.parent.as_deref(), None);
+        assert_eq!(plain.transform.as_deref(), None);
+        assert_eq!(plain.source.as_deref(), None);
+        assert_eq!(plain.license.as_deref(), None);
     }
 
     #[test]
@@ -197,10 +299,138 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.model, "Qwen/Qwen3-0.6B");
-        assert_eq!(args.dir, "/tmp/kv");
+        assert_eq!(args.dir.as_deref(), Some("/tmp/kv"));
         assert_eq!(args.query, "hello");
         assert_eq!(args.tree, Some(4));
         assert_eq!(args.tree_tokens, 16);
+    }
+
+    #[test]
+    fn hosted_search_args_parse_without_dir() {
+        let args = SearchArgs::try_parse_from([
+            "kvcdn",
+            "--hosted",
+            "--model",
+            "Qwen/Qwen3-0.6B",
+            "--query",
+            "hello",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        assert!(args.hosted);
+        assert_eq!(args.model, "Qwen/Qwen3-0.6B");
+        assert_eq!(args.query, "hello");
+        assert_eq!(args.format, "json");
+        assert_eq!(args.tree, None);
+    }
+
+    #[test]
+    fn local_search_parse_still_requires_dir() {
+        let err =
+            SearchArgs::try_parse_from(["kvcdn", "--model", "Qwen/Qwen3-0.6B", "--query", "hello"])
+                .err()
+                .expect("local search must require --dir");
+        assert!(err.to_string().contains("--dir"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn local_search_args_remain_optional_without_hosted_flag() {
+        let args = SearchArgs::try_parse_from([
+            "kvcdn",
+            "--model",
+            "Qwen/Qwen3-0.6B",
+            "--dir",
+            "/tmp/kv",
+            "--query",
+            "hello",
+        ])
+        .unwrap();
+        assert!(!args.hosted);
+        assert_eq!(args.tree, None);
+        assert_eq!(args.tree_tokens, 32);
+    }
+
+    #[test]
+    fn delta_and_apply_args_parse_long_flags() {
+        let delta = DeltaArgs::try_parse_from([
+            "kvcdn",
+            "--base",
+            "base.kv",
+            "--target",
+            "target.kv",
+            "--out",
+            "delta.kv",
+        ])
+        .unwrap();
+        assert_eq!(delta.base, "base.kv");
+        assert_eq!(delta.target, "target.kv");
+        assert_eq!(delta.out, "delta.kv");
+
+        let apply = ApplyArgs::try_parse_from([
+            "kvcdn",
+            "--base",
+            "base.kv",
+            "--delta",
+            "delta.kv",
+            "--out",
+            "applied.kv",
+        ])
+        .unwrap();
+        assert_eq!(apply.base, "base.kv");
+        assert_eq!(apply.delta, "delta.kv");
+        assert_eq!(apply.out, "applied.kv");
+    }
+
+    #[test]
+    fn audit_and_scrub_args_parse_long_flags() {
+        let audit = AuditArgs::try_parse_from(["kvcdn", "--input", "source.kv"]).unwrap();
+        assert_eq!(audit.input, "source.kv");
+        assert!(
+            AuditArgs::try_parse_from(["kvcdn", "--input"]).is_err(),
+            "--input is required"
+        );
+
+        let scrub =
+            ScrubArgs::try_parse_from(["kvcdn", "--input", "source.kv", "--output", "scrubbed.kv"])
+                .unwrap();
+        assert_eq!(scrub.input, "source.kv");
+        assert_eq!(scrub.output, "scrubbed.kv");
+        assert!(
+            ScrubArgs::try_parse_from(["kvcdn", "--input", "source.kv"]).is_err(),
+            "--output is required"
+        );
+    }
+
+    #[test]
+    fn map_args_parse() {
+        let args = MapArgs::try_parse_from([
+            "kvcdn",
+            "--input",
+            "source.kv",
+            "--output",
+            "mapped.kv",
+            "--target-model",
+            "Qwen/Qwen3-0.6B",
+            "--experimental",
+        ])
+        .unwrap();
+        assert_eq!(args.input, "source.kv");
+        assert_eq!(args.output, "mapped.kv");
+        assert_eq!(args.target_model, "Qwen/Qwen3-0.6B");
+        assert!(args.experimental);
+
+        let without_opt_in = MapArgs::try_parse_from([
+            "kvcdn",
+            "--input",
+            "source.kv",
+            "--output",
+            "mapped.kv",
+            "--target-model",
+            "Qwen/Qwen3-0.6B",
+        ])
+        .unwrap();
+        assert!(!without_opt_in.experimental);
     }
 }
 
@@ -271,7 +501,7 @@ pub enum ApiKeyCommand {
 }
 
 /// Upload a KV artifact to the hosted KVCDN endpoint.
-#[derive(Parser)]
+#[derive(Parser, Debug)]
 pub struct UploadArgs {
     /// Path to the KV artifact file produced by `kvcdn verify` or `kvcdn quant`.
     pub path: String,
@@ -299,6 +529,18 @@ pub struct UploadArgs {
     /// Organization slug to upload under. Defaults to the configured default org.
     #[arg(long)]
     pub org: Option<String>,
+    /// Artifact ID this context was derived from; marks the upload as a derivative.
+    #[arg(long)]
+    pub parent: Option<String>,
+    /// Description of the transform that produced this context (e.g. `quantize:I8`).
+    #[arg(long)]
+    pub transform: Option<String>,
+    /// Source model or dataset recorded in the certificate's provenance.
+    #[arg(long)]
+    pub source: Option<String>,
+    /// License recorded in the certificate's provenance.
+    #[arg(long)]
+    pub license: Option<String>,
 }
 
 /// Delete a remote KV artifact from the hosted KVCDN endpoint.
@@ -432,12 +674,15 @@ pub struct WhoamiArgs {
 /// Search saved KV artifacts for the longest token-prefix match.
 #[derive(Parser)]
 pub struct SearchArgs {
+    /// Search hosted artifacts instead of local `.kv` files.
+    #[arg(long)]
+    pub hosted: bool,
     /// Hugging Face model identifier whose artifacts to search.
     #[arg(long)]
     pub model: String,
-    /// Directory to scan recursively for `.kv` artifacts.
-    #[arg(long)]
-    pub dir: String,
+    /// Directory to scan recursively for `.kv` artifacts. Required for local search.
+    #[arg(long, required_unless_present = "hosted")]
+    pub dir: Option<String>,
     /// Query prompt to match against stored artifact prefixes.
     #[arg(long)]
     pub query: String,

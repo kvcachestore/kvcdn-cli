@@ -68,6 +68,25 @@ fn default_max_position_embeddings() -> usize {
     DEFAULT_MAX_SEQ_LEN
 }
 
+/// Scaling used for position-free KV mapping. Llama's forward path ignores
+/// scaling entirely for `rope_type: "default"`, so mapping must ignore it too —
+/// otherwise the target RoPE would be applied with scaling that never ran in
+/// the source model.
+pub(crate) fn rope_scaling_for_mapping(
+    cfg: Option<&Llama3RopeConfig>,
+) -> Option<crate::models::rope::RopeScaling> {
+    let cfg = cfg?;
+    if !matches!(cfg.rope_type, Llama3RopeType::Llama3) {
+        return None;
+    }
+    Some(crate::models::rope::RopeScaling {
+        factor: cfg.factor,
+        low_freq_factor: cfg.low_freq_factor,
+        high_freq_factor: cfg.high_freq_factor,
+        original_max_position_embeddings: cfg.original_max_position_embeddings,
+    })
+}
+
 impl Config {
     pub(crate) fn load<P: AsRef<std::path::Path>>(path: P) -> Result<Self> {
         let bytes = std::fs::read(path)?;
@@ -538,18 +557,49 @@ impl CausalLM for ModelForCausalLM {
         Some(crate::models::rope::RopeConfig {
             head_dim: self.base.cfg.head_dim(),
             rope_theta: self.base.cfg.rope_theta,
-            rope_scaling: self.base.cfg.rope_scaling.as_ref().map(|cfg| {
-                crate::models::rope::RopeScaling {
-                    factor: cfg.factor,
-                    low_freq_factor: cfg.low_freq_factor,
-                    high_freq_factor: cfg.high_freq_factor,
-                    original_max_position_embeddings: cfg.original_max_position_embeddings,
-                }
-            }),
+            rope_scaling: rope_scaling_for_mapping(self.base.cfg.rope_scaling.as_ref()),
         })
     }
 
     fn kv_dtype(&self) -> DType {
         self.base.cache.cos.dtype()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::models::rope::RopeScaling;
+
+    use super::*;
+
+    fn scaling_config(rope_type: Llama3RopeType) -> Llama3RopeConfig {
+        Llama3RopeConfig {
+            factor: 4.0,
+            low_freq_factor: 1.0,
+            high_freq_factor: 4.0,
+            original_max_position_embeddings: 8192,
+            rope_type,
+        }
+    }
+
+    #[test]
+    fn rope_scaling_for_mapping_ignores_default_type() {
+        let config = scaling_config(Llama3RopeType::Default);
+        assert_eq!(rope_scaling_for_mapping(Some(&config)), None);
+        assert_eq!(rope_scaling_for_mapping(None), None);
+    }
+
+    #[test]
+    fn rope_scaling_for_mapping_copies_llama3_fields() {
+        let config = scaling_config(Llama3RopeType::Llama3);
+        assert_eq!(
+            rope_scaling_for_mapping(Some(&config)),
+            Some(RopeScaling {
+                factor: 4.0,
+                low_freq_factor: 1.0,
+                high_freq_factor: 4.0,
+                original_max_position_embeddings: 8192,
+            })
+        );
     }
 }

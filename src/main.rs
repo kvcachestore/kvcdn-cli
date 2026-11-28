@@ -1,9 +1,9 @@
 use anyhow::Result;
 use clap::Parser;
 use kvcdn::cli::{
-    AdminArgs, ApiKeyArgs, BenchmarkArgs, DeleteArgs, DiagArgs, DownloadArgs, InferArgs, ListArgs,
-    LoginArgs, LogoutArgs, PlotArgs, QuantArgs, QuotaArgs, SearchArgs, UploadArgs, VerifyArgs,
-    WhoamiArgs,
+    AdminArgs, ApiKeyArgs, ApplyArgs, AuditArgs, BenchmarkArgs, DeleteArgs, DeltaArgs, DiagArgs,
+    DownloadArgs, InferArgs, ListArgs, LoginArgs, LogoutArgs, MapArgs, PlotArgs, QuantArgs,
+    QuotaArgs, ScrubArgs, SearchArgs, UploadArgs, VerifyArgs, WhoamiArgs,
 };
 use kvcdn::cli::{AdminCommand, ApiKeyCommand};
 use kvcdn::telemetry::{self, TelemetryEvent};
@@ -28,6 +28,16 @@ enum Cli {
     Plot(PlotArgs),
     /// Quantize a KV artifact and optionally verify accuracy.
     Quant(QuantArgs),
+    /// Experimental: map a KV artifact into a same-family target model.
+    Map(MapArgs),
+    /// Create a delta between two caches with identical layouts and token counts (not blending or reordering).
+    Delta(DeltaArgs),
+    /// Apply a delta to its exact base cache with the same layout and token count (not blending or reordering).
+    Apply(ApplyArgs),
+    /// Audit an artifact sidecar for stored prompt text/tokens (read-only).
+    Audit(AuditArgs),
+    /// Write a new artifact with sidecar prompt text/tokens removed; does not remove information encoded in KV tensors.
+    Scrub(ScrubArgs),
     /// Authenticate with the hosted KVCDN service.
     Login(LoginArgs),
     /// Remove stored OIDC tokens and API key.
@@ -61,6 +71,11 @@ fn command_name(cli: &Cli) -> &'static str {
         Cli::Benchmark(_) => "benchmark",
         Cli::Plot(_) => "plot",
         Cli::Quant(_) => "quant",
+        Cli::Map(_) => "map",
+        Cli::Delta(_) => "delta",
+        Cli::Apply(_) => "apply",
+        Cli::Audit(_) => "audit",
+        Cli::Scrub(_) => "scrub",
         Cli::Login(_) => "login",
         Cli::Logout(_) => "logout",
         Cli::ApiKey(_) => "api-key",
@@ -88,6 +103,11 @@ fn run_command(cli: Cli) -> Result<()> {
             &args.model,
         ),
         Cli::Quant(args) => local::quant::run(args),
+        Cli::Map(args) => local::map::run(args),
+        Cli::Delta(args) => local::delta::run(&args.base, &args.target, &args.out),
+        Cli::Apply(args) => local::delta::apply(&args.base, &args.delta, &args.out),
+        Cli::Audit(args) => local::audit::run(args),
+        Cli::Scrub(args) => local::audit::scrub::run(args),
         Cli::Login(args) => hosted::login::run(args),
         Cli::Logout(args) => hosted::logout::run(args),
         Cli::ApiKey(args) => match args.command {
@@ -106,7 +126,13 @@ fn run_command(cli: Cli) -> Result<()> {
         Cli::Delete(args) => hosted::delete::run(args),
         Cli::Quota(args) => hosted::quota::run(args),
         Cli::Whoami(args) => hosted::whoami::run(args),
-        Cli::Search(args) => local::search::run(args),
+        Cli::Search(args) => {
+            if args.hosted {
+                hosted::search::run(args)
+            } else {
+                local::search::run(args)
+            }
+        }
         Cli::Infer(args) => {
             let tokens = local::infer::run(args)?;
             for token in tokens {
@@ -154,7 +180,23 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn scrub_help_documents_sidecar_only_scope() {
+        let command = Cli::command();
+        let scrub = command
+            .find_subcommand("scrub")
+            .expect("scrub subcommand must be registered");
+        let about = scrub
+            .get_about()
+            .map(|text| text.to_string())
+            .unwrap_or_default();
+        assert!(
+            about.contains("does not remove information encoded in KV tensors"),
+            "scrub help must state its sidecar-only scope, got: {about}"
+        );
+    }
 
     #[test]
     fn quant_args_dtype_alias() {
@@ -175,6 +217,19 @@ mod tests {
     }
 
     #[test]
+    fn search_with_hosted_flag_dispatches_to_hosted_runner() {
+        let cli = Cli::try_parse_from([
+            "kvcdn", "search", "--hosted", "--model", "", "--query", "hello",
+        ])
+        .unwrap();
+        let err = run_command(cli).unwrap_err();
+        assert!(
+            err.to_string().contains("--model"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
     fn cli_search_parse() {
         let cli = Cli::try_parse_from([
             "kvcdn",
@@ -190,10 +245,106 @@ mod tests {
         match cli {
             Cli::Search(args) => {
                 assert_eq!(args.model, "Qwen/Qwen3-0.6B");
-                assert_eq!(args.dir, "/tmp/kv");
+                assert_eq!(args.dir.as_deref(), Some("/tmp/kv"));
                 assert_eq!(args.query, "hello");
             }
             _ => panic!("expected Search subcommand"),
+        }
+    }
+
+    #[test]
+    fn cli_delta_and_apply_dispatch_with_long_flags() {
+        for (argv, expected_command) in [
+            (
+                vec![
+                    "kvcdn",
+                    "delta",
+                    "--base",
+                    "missing-base.kv",
+                    "--target",
+                    "missing.kv",
+                    "--out",
+                    "delta.kv",
+                ],
+                "delta",
+            ),
+            (
+                vec![
+                    "kvcdn",
+                    "apply",
+                    "--base",
+                    "missing-base.kv",
+                    "--delta",
+                    "missing.kv",
+                    "--out",
+                    "applied.kv",
+                ],
+                "apply",
+            ),
+        ] {
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let name = command_name(&cli);
+            assert_eq!(name, expected_command);
+            let err = run_command(cli).unwrap_err().to_string();
+            assert!(
+                err.contains("loading base"),
+                "unexpected error for {expected_command}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_audit_and_scrub_parse_and_dispatch() {
+        let audit = Cli::try_parse_from(["kvcdn", "audit", "--input", "missing-audit.kv"]).unwrap();
+        assert_eq!(command_name(&audit), "audit");
+        let err = run_command(audit).unwrap_err().to_string();
+        assert!(
+            err.contains("missing-audit.kv"),
+            "audit should report the missing input, got: {err}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("scrubbed.kv");
+        let scrub = Cli::try_parse_from([
+            "kvcdn",
+            "scrub",
+            "--input",
+            "missing-scrub-input.kv",
+            "--output",
+            &output.to_string_lossy(),
+        ])
+        .unwrap();
+        assert_eq!(command_name(&scrub), "scrub");
+        let err = run_command(scrub).unwrap_err().to_string();
+        assert!(
+            err.contains("missing-scrub-input.kv"),
+            "scrub should report the missing input, got: {err}"
+        );
+    }
+
+    #[test]
+    fn cli_map_requires_experimental_opt_in() {
+        let cli = Cli::try_parse_from([
+            "kvcdn",
+            "map",
+            "--input",
+            "source.kv",
+            "--output",
+            "mapped.kv",
+            "--target-model",
+            "Qwen/Qwen3-0.6B",
+        ])
+        .unwrap();
+        match cli {
+            Cli::Map(args) => {
+                assert!(!args.experimental);
+                let err = run_command(Cli::Map(args)).unwrap_err();
+                assert!(
+                    err.to_string().contains("--experimental"),
+                    "unexpected error: {err:#}"
+                );
+            }
+            _ => panic!("expected Map subcommand"),
         }
     }
 }

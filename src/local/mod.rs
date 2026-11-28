@@ -1,9 +1,13 @@
+pub mod audit;
 pub mod benchmark;
+pub mod certificate;
 pub mod continuation;
+pub mod delta;
 pub mod diag;
 pub mod infer;
 pub mod kv_io;
 pub mod kv_quant;
+pub mod map;
 pub mod plot;
 pub mod prefill;
 pub mod quant;

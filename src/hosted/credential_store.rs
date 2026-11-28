@@ -87,3 +87,20 @@ impl CredentialStore for StaticCredentialStore {
         Ok(())
     }
 }
+
+/// Test credential store that simulates an unauthenticated user.
+#[cfg(test)]
+pub struct FailingCredentialStore;
+
+#[cfg(test)]
+impl CredentialStore for FailingCredentialStore {
+    fn load(&self) -> Result<Credentials> {
+        Err(anyhow!(
+            "not logged in; run `kvcdn login` or `kvcdn api-key set <key>`"
+        ))
+    }
+
+    fn save_tokens(&self, _tokens: &Tokens) -> Result<()> {
+        Ok(())
+    }
+}

@@ -1,11 +1,12 @@
 use crate::config::Config;
 use crate::hosted::credential_store::{CredentialStore, Credentials, FileCredentialStore};
 use crate::hosted::token_store::Tokens;
+use crate::local::certificate::Certificate;
 use anyhow::{Context, Result, anyhow};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UploadMeta {
     pub name: String,
     pub size_bytes: u64,
@@ -16,6 +17,26 @@ pub struct UploadMeta {
     pub num_layers: usize,
     pub quantized: bool,
     pub visibility: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<Certificate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_artifact_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_512: Option<String>,
+    /// Whether prompt text/token IDs are stored in the sidecar (now or earlier).
+    #[serde(default)]
+    pub prompt_stored: bool,
+    /// Whether a stored prompt has been scrubbed from the sidecar.
+    #[serde(default)]
+    pub scrubbed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,11 +65,19 @@ pub struct ArtifactMeta {
     pub visibility: String,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<Certificate>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ListArtifactsResponse {
     pub artifacts: Vec<ArtifactMeta>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SearchArtifactsResponse {
+    #[serde(default)]
+    artifacts: Vec<ArtifactMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,8 +113,12 @@ pub struct DownloadInitResponse {
 pub struct UploadInitResponse {
     pub artifact_id: String,
     /// The production API returns `url`; older backends returned `upload_url`.
-    #[serde(alias = "url")]
+    /// Dedup-only responses may omit it entirely.
+    #[serde(alias = "url", default)]
     pub upload_url: String,
+    /// Set by backends that deduplicated the upload; absent on older backends.
+    #[serde(default)]
+    pub deduplicated: bool,
 }
 
 /// Request body for `POST /api/v1/artifacts/upload-url`. The portal reads the
@@ -110,6 +143,22 @@ struct UploadExtraMetadata<'a> {
     storage_dtype: Option<&'a str>,
     num_layers: usize,
     quantized: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    certificate: Option<&'a Certificate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_artifact_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_digest: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix_64: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix_256: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix_512: Option<&'a str>,
+    prompt_stored: bool,
+    scrubbed: bool,
 }
 
 impl<'a> From<&'a UploadMeta> for UploadInitRequest<'a> {
@@ -127,6 +176,15 @@ impl<'a> From<&'a UploadMeta> for UploadInitRequest<'a> {
                 storage_dtype: meta.storage_dtype.as_deref(),
                 num_layers: meta.num_layers,
                 quantized: meta.quantized,
+                certificate: meta.certificate.as_ref(),
+                parent_artifact_id: meta.parent_artifact_id.as_deref(),
+                artifact_kind: meta.artifact_kind.as_deref(),
+                content_digest: meta.content_digest.as_deref(),
+                prefix_64: meta.prefix_64.as_deref(),
+                prefix_256: meta.prefix_256.as_deref(),
+                prefix_512: meta.prefix_512.as_deref(),
+                prompt_stored: meta.prompt_stored,
+                scrubbed: meta.scrubbed,
             },
         }
     }
@@ -167,6 +225,15 @@ impl ApiClient {
     #[cfg(test)]
     pub fn new_testable(cfg: Config, credentials: Box<dyn CredentialStore>) -> Result<Self> {
         Self::with_credential_store(cfg, credentials)
+    }
+
+    /// Fail early when neither an API key nor a login session is available.
+    /// This reuses the normal credential store and performs no network I/O.
+    pub fn require_credentials(&self) -> Result<()> {
+        self.credentials
+            .load()
+            .context("hosted authentication required")?;
+        Ok(())
     }
 
     fn bearer_token(&mut self) -> Result<String> {
@@ -228,6 +295,39 @@ impl ApiClient {
             .with_context(|| format!("GET {url}"))?;
         let resp = crate::hosted::http::Client::require_auth_success(resp, &url)?;
         let body: ListArtifactsResponse = resp.json().context("parsing artifact list response")?;
+        Ok(body.artifacts)
+    }
+
+    pub fn search_artifacts(
+        &mut self,
+        model: &str,
+        p64: Option<&str>,
+        p256: Option<&str>,
+        p512: Option<&str>,
+    ) -> Result<Vec<ArtifactMeta>> {
+        let token = self.bearer_token()?;
+        let mut url = url::Url::parse(&search_artifacts_url(&self.cfg.api_url)?)?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("model", model);
+            if let Some(p64) = p64 {
+                query.append_pair("prefix_64", p64);
+            }
+            if let Some(p256) = p256 {
+                query.append_pair("prefix_256", p256);
+            }
+            if let Some(p512) = p512 {
+                query.append_pair("prefix_512", p512);
+            }
+        }
+        let url = url.to_string();
+        let resp = self
+            .client
+            .get_bearer(&url, &token)
+            .with_context(|| format!("GET {url}"))?;
+        let resp = crate::hosted::http::Client::require_auth_success(resp, &url)?;
+        let body: SearchArtifactsResponse =
+            resp.json().context("parsing artifact search response")?;
         Ok(body.artifacts)
     }
 
@@ -349,6 +449,10 @@ fn list_artifacts_url(api_url: &str) -> Result<String> {
     api_v1_url(api_url, &["artifacts"])
 }
 
+fn search_artifacts_url(api_url: &str) -> Result<String> {
+    api_v1_url(api_url, &["artifacts", "search"])
+}
+
 fn download_artifact_url(api_url: &str, artifact_id: &str) -> Result<String> {
     api_v1_url(api_url, &["artifacts", artifact_id, "download-url"])
 }
@@ -433,6 +537,7 @@ mod tests {
             num_layers: 28,
             quantized: false,
             visibility: "private".to_string(),
+            ..Default::default()
         };
         let resp = client.init_upload(&meta).unwrap();
 
@@ -476,6 +581,7 @@ mod tests {
             num_layers: 28,
             quantized: false,
             visibility: "private".to_string(),
+            ..Default::default()
         };
         let resp = client.init_upload(&meta).unwrap();
         assert_eq!(resp.artifact_id, "artifact-1");
@@ -498,6 +604,12 @@ mod tests {
     fn list_artifacts_url_uses_flat_artifacts() {
         let url = list_artifacts_url("https://api.example.com").unwrap();
         assert_eq!(url, "https://api.example.com/api/v1/artifacts");
+    }
+
+    #[test]
+    fn search_artifacts_url_uses_artifacts_search_route() {
+        let url = search_artifacts_url("https://api.example.com").unwrap();
+        assert_eq!(url, "https://api.example.com/api/v1/artifacts/search");
     }
 
     #[test]
@@ -638,6 +750,108 @@ mod tests {
     }
 
     #[test]
+    fn search_artifacts_response_deserializes_artifact_rows() {
+        let body = serde_json::json!({
+            "artifacts": [{
+                "id": "a1",
+                "model_name": "Qwen/Qwen3-0.6B",
+                "num_tokens": 64,
+                "visibility": "private",
+                "artifact_kind": "derived",
+                "parent_artifact_id": null,
+                "certificate": null
+            }]
+        });
+        let parsed: SearchArtifactsResponse = serde_json::from_value(body).unwrap();
+        assert_eq!(parsed.artifacts.len(), 1);
+        assert_eq!(parsed.artifacts[0].artifact_id, "a1");
+        assert_eq!(parsed.artifacts[0].name, "Qwen/Qwen3-0.6B");
+        assert_eq!(parsed.artifacts[0].num_tokens, 64);
+        assert_eq!(parsed.artifacts[0].visibility, "private");
+    }
+
+    #[test]
+    fn search_artifacts_response_defaults_to_empty_artifacts() {
+        let parsed: SearchArtifactsResponse =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(parsed.artifacts.is_empty());
+    }
+
+    #[test]
+    fn api_client_searches_artifacts_with_prefix_query_params() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+        let body = serde_json::json!({
+            "artifacts": [{
+                "id": "s1",
+                "model_name": "m",
+                "num_tokens": 64,
+                "visibility": "private"
+            }]
+        })
+        .to_string();
+        let _search = server
+            .mock("GET", "/api/v1/artifacts/search")
+            .match_query(mockito::Matcher::Exact(
+                "model=m&prefix_64=a&prefix_256=b&prefix_512=c".to_string(),
+            ))
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+            None,
+            Some("kv_test_key_123".to_string()),
+        )
+        .unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
+
+        let artifacts = client
+            .search_artifacts("m", Some("a"), Some("b"), Some("c"))
+            .unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].artifact_id, "s1");
+        _search.assert();
+    }
+
+    #[test]
+    fn api_client_omits_absent_prefix_query_params() {
+        let mut server = mockito::Server::new();
+        let base = server.url();
+        let _search = server
+            .mock("GET", "/api/v1/artifacts/search")
+            .match_query(mockito::Matcher::Exact("model=m".to_string()))
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"artifacts":[]}"#)
+            .create();
+
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base.clone()),
+            Some("test-client".to_string()),
+            None,
+            None,
+            Some("kv_test_key_123".to_string()),
+        )
+        .unwrap();
+        let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
+        let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
+
+        let artifacts = client.search_artifacts("m", None, None, None).unwrap();
+        assert!(artifacts.is_empty());
+        _search.assert();
+    }
+
+    #[test]
     fn api_client_gets_download_url() {
         let mut server = mockito::Server::new();
         let base = server.url();
@@ -666,6 +880,143 @@ mod tests {
         let resp = client.get_download_url("a1").unwrap();
         assert_eq!(resp.artifact_id, "a1");
         assert_eq!(resp.download_url, "https://example.com/download");
+    }
+
+    fn base_upload_meta_json() -> serde_json::Value {
+        serde_json::json!({
+            "name": "cert-model",
+            "size_bytes": 100,
+            "sha256": "deadbeef".repeat(8),
+            "dtype": "F16",
+            "storage_dtype": "F16",
+            "num_tokens": 32,
+            "num_layers": 28,
+            "quantized": false,
+            "visibility": "private"
+        })
+    }
+
+    fn sample_certificate_json() -> serde_json::Value {
+        serde_json::json!({
+            "schema": 1,
+            "model_name": "cert-model",
+            "kv_layout": {"num_layers": 28, "num_kv_heads": 4, "head_dim": 128},
+            "dtype": "F16",
+            "quantized": false,
+            "verification": {
+                "method": "token_exact",
+                "passed": true,
+                "tokens": 32,
+                "max_abs_logit_delta": 0.0
+            },
+            "provenance": {
+                "source": "source-model",
+                "license": "Apache-2.0",
+                "transform_chain": [],
+                "scrubbed": false
+            }
+        })
+    }
+
+    #[test]
+    fn certificate_in_upload_serializes_inside_metadata_and_omits_when_absent() {
+        let mut with_cert = base_upload_meta_json();
+        with_cert["certificate"] = sample_certificate_json();
+        let meta: UploadMeta = serde_json::from_value(with_cert).unwrap();
+
+        let meta_value = serde_json::to_value(&meta).unwrap();
+        assert_eq!(meta_value["certificate"]["model_name"], "cert-model");
+        assert_eq!(meta_value["certificate"]["verification"]["passed"], true);
+
+        let request = serde_json::to_value(UploadInitRequest::from(&meta)).unwrap();
+        assert_eq!(request["metadata"]["certificate"]["schema"], 1);
+        assert_eq!(request["metadata"]["certificate"]["quantized"], false);
+        assert_eq!(
+            request["metadata"]["certificate"]["provenance"]["license"],
+            "Apache-2.0"
+        );
+
+        let without: UploadMeta = serde_json::from_value(base_upload_meta_json()).unwrap();
+        let meta_value = serde_json::to_value(&without).unwrap();
+        assert!(meta_value.get("certificate").is_none());
+        let request = serde_json::to_value(UploadInitRequest::from(&without)).unwrap();
+        assert!(request["metadata"].get("certificate").is_none());
+    }
+
+    #[test]
+    fn certificate_in_upload_serializes_lineage_and_prefix_fields() {
+        let mut with_fields = base_upload_meta_json();
+        with_fields["parent_artifact_id"] = serde_json::json!("parent-1");
+        with_fields["artifact_kind"] = serde_json::json!("derived");
+        with_fields["content_digest"] = serde_json::json!("ab".repeat(32));
+        with_fields["prefix_64"] = serde_json::json!("64".repeat(32));
+        with_fields["prefix_256"] = serde_json::json!("25".repeat(32));
+        with_fields["prefix_512"] = serde_json::json!("51".repeat(32));
+        let meta: UploadMeta = serde_json::from_value(with_fields).unwrap();
+
+        let request = serde_json::to_value(UploadInitRequest::from(&meta)).unwrap();
+        let metadata = &request["metadata"];
+        assert_eq!(metadata["parent_artifact_id"], "parent-1");
+        assert_eq!(metadata["artifact_kind"], "derived");
+        assert_eq!(metadata["content_digest"], "ab".repeat(32));
+        assert_eq!(metadata["prefix_64"], "64".repeat(32));
+        assert_eq!(metadata["prefix_256"], "25".repeat(32));
+        assert_eq!(metadata["prefix_512"], "51".repeat(32));
+    }
+
+    #[test]
+    fn upload_forwards_prompt_markers_inside_metadata() {
+        let with_prompt: UploadMeta = serde_json::from_value(base_upload_meta_json()).unwrap();
+        let request = serde_json::to_value(UploadInitRequest::from(&with_prompt)).unwrap();
+        assert_eq!(request["metadata"]["prompt_stored"], false);
+        assert_eq!(request["metadata"]["scrubbed"], false);
+
+        let scrubbed_meta = serde_json::json!({
+            "name": "scrubbed-model",
+            "size_bytes": 100,
+            "sha256": "deadbeef".repeat(8),
+            "dtype": "F16",
+            "num_tokens": 32,
+            "num_layers": 28,
+            "quantized": false,
+            "visibility": "private",
+            "prompt_stored": true,
+            "scrubbed": true
+        });
+        let scrubbed: UploadMeta = serde_json::from_value(scrubbed_meta).unwrap();
+        let request = serde_json::to_value(UploadInitRequest::from(&scrubbed)).unwrap();
+        assert_eq!(request["metadata"]["prompt_stored"], true);
+        assert_eq!(request["metadata"]["scrubbed"], true);
+    }
+
+    #[test]
+    fn certificate_in_upload_deduplicated_defaults_to_false() {
+        let legacy: UploadInitResponse = serde_json::from_value(serde_json::json!({
+            "artifact_id": "a1",
+            "upload_url": "https://example.com/upload"
+        }))
+        .unwrap();
+        assert!(!legacy.deduplicated);
+
+        let deduplicated: UploadInitResponse = serde_json::from_value(serde_json::json!({
+            "artifact_id": "a1",
+            "url": "https://example.com/upload",
+            "deduplicated": true
+        }))
+        .unwrap();
+        assert!(deduplicated.deduplicated);
+    }
+
+    #[test]
+    fn upload_init_response_accepts_dedup_without_url() {
+        let dedup_only: UploadInitResponse = serde_json::from_value(serde_json::json!({
+            "artifact_id": "x",
+            "deduplicated": true
+        }))
+        .unwrap();
+        assert_eq!(dedup_only.artifact_id, "x");
+        assert!(dedup_only.deduplicated);
+        assert_eq!(dedup_only.upload_url, "");
     }
 
     #[test]
@@ -732,6 +1083,7 @@ mod tests {
             num_layers: 1,
             quantized: false,
             visibility: "private".to_string(),
+            ..Default::default()
         };
         let init = client.init_upload(&meta).unwrap();
         assert_eq!(init.artifact_id, "rt1");
