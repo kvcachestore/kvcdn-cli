@@ -44,12 +44,29 @@ struct RawConfig {
 /// is honored in all cases via `ApiBuilder::from_env`.
 fn hf_api() -> Result<Api> {
     let builder = ApiBuilder::from_env();
-    if let Ok(cache_dir) = std::env::var("HF_HUB_CACHE") {
-        if !cache_dir.is_empty() {
-            return Ok(builder.with_cache_dir(cache_dir.into()).build()?);
-        }
+    if let Ok(cache_dir) = std::env::var("HF_HUB_CACHE")
+        && !cache_dir.is_empty()
+    {
+        return Ok(builder.with_cache_dir(cache_dir.into()).build()?);
     }
     Ok(builder.build()?)
+}
+
+fn hf_repo(model_name: &str, revision: &str) -> Result<hf_hub::api::sync::ApiRepo> {
+    let api = hf_api()?;
+    Ok(api.repo(Repo::with_revision(
+        model_name.to_string(),
+        hf_hub::RepoType::Model,
+        revision.to_string(),
+    )))
+}
+
+/// Load only `tokenizer.json`. Search-only commands must not download model
+/// weights or require a supported model architecture.
+pub fn load_tokenizer(model_name: &str, revision: &str) -> Result<Tokenizer> {
+    let repo = hf_repo(model_name, revision)?;
+    let tokenizer_file = repo.get("tokenizer.json")?;
+    Tokenizer::from_file(tokenizer_file).map_err(|e| anyhow::anyhow!(e))
 }
 
 pub fn load_model(model_name: &str, revision: &str, dtype: DType) -> Result<ModelBundle> {
@@ -62,12 +79,7 @@ pub fn load_model_on(
     dtype: DType,
     device: Device,
 ) -> Result<ModelBundle> {
-    let api = hf_api()?;
-    let repo = api.repo(Repo::with_revision(
-        model_name.to_string(),
-        hf_hub::RepoType::Model,
-        revision.to_string(),
-    ));
+    let repo = hf_repo(model_name, revision)?;
 
     let tokenizer_file = repo.get("tokenizer.json")?;
     let tokenizer = Tokenizer::from_file(tokenizer_file).map_err(|e| anyhow::anyhow!(e))?;
@@ -120,5 +132,45 @@ pub fn parse_device(s: &str) -> anyhow::Result<Device> {
         "cuda" | "gpu" => Ok(Device::new_cuda(0)?),
         "metal" => Ok(Device::new_metal(0)?),
         _ => anyhow::bail!("unsupported device '{}' (expected cpu, cuda, or metal)", s),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn load_tokenizer_uses_only_tokenizer_json_from_the_hub_cache() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("models--test--tokenizer-only");
+        std::fs::create_dir_all(repo_dir.join("refs")).unwrap();
+        std::fs::create_dir_all(repo_dir.join("snapshots/commit1")).unwrap();
+        std::fs::write(repo_dir.join("refs/rev"), "commit1").unwrap();
+
+        let mut tokenizer = Tokenizer::new(tokenizers::models::bpe::BPE::default());
+        tokenizer
+            .add_tokens(vec![tokenizers::AddedToken::from("a", false)])
+            .unwrap();
+        std::fs::write(
+            repo_dir.join("snapshots/commit1/tokenizer.json"),
+            tokenizer.to_string(false).unwrap(),
+        )
+        .unwrap();
+
+        let saved = std::env::var("HF_HUB_CACHE").ok();
+        // SAFETY: tests hold ENV_LOCK while mutating the environment.
+        unsafe { std::env::set_var("HF_HUB_CACHE", dir.path()) };
+        let loaded = load_tokenizer("test/tokenizer-only", "rev");
+        match saved {
+            Some(value) => unsafe { std::env::set_var("HF_HUB_CACHE", value) },
+            None => unsafe { std::env::remove_var("HF_HUB_CACHE") },
+        }
+
+        let tokenizer = loaded.expect("tokenizer should load without weights or config");
+        assert!(!tokenizer.encode("aaa", true).unwrap().get_ids().is_empty());
     }
 }

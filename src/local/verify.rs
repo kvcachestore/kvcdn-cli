@@ -5,10 +5,11 @@ use candle_core::DType;
 
 use crate::cli::VerifyArgs;
 use crate::core::output::resolve_output_path;
+use crate::local::certificate::{self, Certificate, Provenance, Verification};
 use crate::local::continuation::generate;
 use crate::local::kv_io;
 use crate::local::prefill::prefill;
-use crate::local::tokenize::encode;
+use crate::local::tokenize::{encode, encode_for_cache};
 use crate::models::engine::{load_model, resolve_revision};
 
 pub fn run(args: VerifyArgs) -> Result<()> {
@@ -28,7 +29,8 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     };
     let question = &args.question;
 
-    let ctx_tokens = encode(&bundle.tokenizer, &context, true)?;
+    // Cache-side encoding must match hosted prefix search exactly.
+    let ctx_tokens = encode_for_cache(&bundle.tokenizer, &context)?;
     let q_tokens = encode(&bundle.tokenizer, question, false)?;
 
     println!("device={:?}  model={}", bundle.device, args.model);
@@ -63,6 +65,21 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     println!("KV artifact path: {}", kv_path.display());
 
     let (cache, _) = kv_io::load_kv(&kv_path, &bundle.device)?;
+    let mut cert = Certificate::from_layers(
+        &cache,
+        &args.model,
+        &art.dtype,
+        art.storage_dtype.as_deref(),
+        art.quantized,
+    )?;
+    cert.provenance = Some(Provenance {
+        source: None,
+        license: None,
+        transform_chain: vec!["verify".to_string()],
+        // verify stores both the context text and its token IDs in the sidecar.
+        prompt_stored: certificate::prompt_state(true, true, None).0,
+        scrubbed: false,
+    });
     bundle.model.set_kv_cache(cache)?;
     let b = generate(&mut bundle, &q_tokens, ctx_tokens.len(), args.n)?;
 
@@ -73,6 +90,13 @@ pub fn run(args: VerifyArgs) -> Result<()> {
         }
     }
     let matched = mismatches.is_empty();
+    cert.verification = Some(Verification::token_exact(args.n, matched));
+    certificate::write_certificate(&kv_path, &cert).with_context(|| {
+        format!(
+            "artifact was saved successfully at {} but its certificate could not be written",
+            kv_path.display()
+        )
+    })?;
     let match_count = args.n - mismatches.len();
 
     let a_text = bundle

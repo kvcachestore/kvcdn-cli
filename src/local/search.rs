@@ -106,14 +106,17 @@ fn format_json(matches: &[ScoredMatch]) -> Result<String> {
 }
 
 pub fn run(args: SearchArgs) -> Result<()> {
-    let dir = Path::new(&args.dir);
+    let Some(dir_arg) = args.dir.as_deref() else {
+        anyhow::bail!("--dir is required for local search");
+    };
+    let dir = Path::new(dir_arg);
     if !dir.is_dir() {
-        anyhow::bail!("--dir '{}' is not a directory", args.dir);
+        anyhow::bail!("--dir '{}' is not a directory", dir_arg);
     }
 
     let files = collect_kv_files(dir);
     if files.is_empty() {
-        anyhow::bail!("no .kv artifacts found in {}", args.dir);
+        anyhow::bail!("no .kv artifacts found in {}", dir_arg);
     }
 
     let device = args
@@ -170,6 +173,9 @@ mod tests {
             quantized: false,
             prompt: None,
             tokens: Some(tokens),
+            certificate: None,
+            base_digest: None,
+            artifact_kind: crate::local::kv_io::default_artifact_kind(),
         }
     }
 

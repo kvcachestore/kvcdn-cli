@@ -128,10 +128,10 @@ impl FalconRotaryEmbedding {
         device: &Device,
         dtype: DType,
     ) -> Result<(Tensor, Tensor)> {
-        if let Some((s, cos, sin)) = &self.cache {
-            if *s == seq_len {
-                return Ok((cos.clone(), sin.clone()));
-            }
+        if let Some((s, cos, sin)) = &self.cache
+            && *s == seq_len
+        {
+            return Ok((cos.clone(), sin.clone()));
         }
         let t = Tensor::arange(0u32, seq_len as u32, device)?
             .to_dtype(dtype)?

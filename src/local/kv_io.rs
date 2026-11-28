@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use candle_core::{DType, Device, Tensor};
 use serde::{Deserialize, Serialize};
 
+use crate::local::certificate::{self, Certificate, Provenance, read_certificate};
 use crate::models::KVCache;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,6 +82,12 @@ pub fn parse_quant_dtype(s: &str) -> Result<QuantDtype> {
     s.parse::<QuantDtype>()
 }
 
+/// Default kind recorded in sidecars. Kept as a function so serde can fill in
+/// this field when reading sidecars written before artifact kinds existed.
+pub fn default_artifact_kind() -> String {
+    "artifact".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KVArtifact {
     pub model_name: String,
@@ -96,24 +103,35 @@ pub struct KVArtifact {
     /// Token IDs of the original prompt, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Vec<u32>>,
+    /// Optional versioned compatibility certificate.
+    #[serde(default)]
+    pub certificate: Option<Certificate>,
+    /// SHA-256 of the exact base artifact file this delta was derived from.
+    /// Absent for ordinary artifacts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_digest: Option<String>,
+    /// Kind of artifact: `"artifact"` (default), `"delta"`, etc. Older
+    /// sidecars deserialize as ordinary artifacts.
+    #[serde(default = "default_artifact_kind")]
+    pub artifact_kind: String,
 }
 
 impl KVArtifact {
-    fn meta_path<P: AsRef<Path>>(path: P) -> PathBuf {
+    pub(crate) fn meta_path<P: AsRef<Path>>(path: P) -> PathBuf {
         let mut p = path.as_ref().as_os_str().to_owned();
         p.push(".json");
         PathBuf::from(p)
     }
 }
 
-fn write_meta<P: AsRef<Path>>(path: P, artifact: &KVArtifact) -> Result<()> {
+pub(crate) fn write_meta<P: AsRef<Path>>(path: P, artifact: &KVArtifact) -> Result<()> {
     let meta_path = KVArtifact::meta_path(&path);
     let bytes = serde_json::to_vec_pretty(artifact)?;
     fs::write(&meta_path, bytes).with_context(|| format!("writing {}", meta_path.display()))?;
     Ok(())
 }
 
-fn read_meta<P: AsRef<Path>>(path: P) -> Result<Option<KVArtifact>> {
+pub(crate) fn read_meta<P: AsRef<Path>>(path: P) -> Result<Option<KVArtifact>> {
     let meta_path = KVArtifact::meta_path(&path);
     if !meta_path.exists() {
         return Ok(None);
@@ -123,6 +141,55 @@ fn read_meta<P: AsRef<Path>>(path: P) -> Result<Option<KVArtifact>> {
     let artifact: KVArtifact =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", meta_path.display()))?;
     Ok(Some(artifact))
+}
+
+/// A previous certificate is only still valid if it describes the artifact
+/// about to be written. Otherwise it must be dropped rather than carried over
+/// as contradictory metadata.
+fn certificate_matches_artifact(
+    certificate: &Certificate,
+    model_name: &str,
+    dtype: &str,
+    storage_dtype: Option<&str>,
+    quantized: bool,
+    num_layers: usize,
+) -> bool {
+    certificate.model_name == model_name
+        && certificate.dtype == dtype
+        && certificate.storage_dtype.as_deref() == storage_dtype
+        && certificate.quantized == quantized
+        && certificate.kv_layout.num_layers == num_layers
+}
+
+/// Keep the preserved certificate's prompt marker in sync with the sidecar
+/// being written. Re-saving stored text makes a previously scrubbed artifact
+/// unscrubbed again; re-saving without text clears the marker. A legacy
+/// certificate with no provenance gets one when text is being stored, so a
+/// stored prompt is never silently left unmarked.
+fn update_prompt_marker(cert: &mut Option<Certificate>, stores_prompt: bool) {
+    let Some(cert) = cert.as_mut() else {
+        return;
+    };
+    if cert.provenance.is_none() {
+        if !stores_prompt {
+            return;
+        }
+        cert.provenance = Some(Provenance {
+            source: None,
+            license: None,
+            transform_chain: Vec::new(),
+            prompt_stored: false,
+            scrubbed: false,
+        });
+    }
+    let provenance = cert.provenance.as_mut().expect("provenance initialised");
+    // Use the one shared derivation so writers cannot disagree about what
+    // "stored" means. Here the observed state is exactly what we are writing.
+    let (prompt_stored, _) = certificate::prompt_state(stores_prompt, stores_prompt, None);
+    provenance.prompt_stored = prompt_stored;
+    if stores_prompt {
+        provenance.scrubbed = false;
+    }
 }
 
 pub fn save_kv<P: AsRef<Path>>(cache: &KVCache, path: P, model_name: &str) -> Result<KVArtifact> {
@@ -142,6 +209,22 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
     let num_layers = cache.len();
     let num_tokens = cache[0].0.dim(2)?;
     let dtype = format!("{:?}", cache[0].0.dtype());
+    let storage_dtype = Some(dtype.clone());
+    // Re-saving preserves a certificate only while it still describes this
+    // artifact. Malformed sidecars surface as errors instead of being silently
+    // overwritten.
+    let stores_prompt = certificate::prompt_state(prompt.is_some(), tokens.is_some(), None).0;
+    let mut existing_certificate = read_certificate(&path)?.filter(|certificate| {
+        certificate_matches_artifact(
+            certificate,
+            model_name,
+            &dtype,
+            storage_dtype.as_deref(),
+            false,
+            num_layers,
+        )
+    });
+    update_prompt_marker(&mut existing_certificate, stores_prompt);
 
     let mut tensors: HashMap<String, Tensor> = HashMap::new();
     for (i, (k, v)) in cache.iter().enumerate() {
@@ -156,15 +239,70 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
         model_name: model_name.to_string(),
         num_layers,
         num_tokens,
-        dtype: dtype.clone(),
-        storage_dtype: Some(dtype),
+        dtype,
+        storage_dtype,
         nbytes,
         quantized: false,
         prompt,
         tokens,
+        certificate: existing_certificate,
+        base_digest: None,
+        artifact_kind: default_artifact_kind(),
     };
     write_meta(&path, &artifact)?;
     Ok(artifact)
+}
+
+/// Write an already-transformed KV cache without rescaling, dequantizing, or
+/// re-quantizing its tensors. The supplied sidecar metadata is written as-is.
+///
+/// Deltas use this path so that the stored tensors are exactly the tensor
+/// differences that `delta::apply` will add back. An existing certificate must
+/// never be silently carried onto transformed tensors, and a malformed
+/// sidecar must block the write just as it does for the other save paths.
+pub fn save_raw_kv<P: AsRef<Path>>(cache: &KVCache, path: P, artifact: &KVArtifact) -> Result<()> {
+    if cache.is_empty() {
+        anyhow::bail!("cannot save empty KV cache");
+    }
+    if read_certificate(&path)?.is_some() {
+        anyhow::bail!(
+            "refusing to overwrite an artifact with a certificate at {}",
+            path.as_ref().display()
+        );
+    }
+    // Raw writes bypass the marker-maintaining save paths. If the caller is
+    // actually storing prompt text/token IDs, require a truthful provenance
+    // marker; deliberately transformed deltas store no such data and stay
+    // marker-false.
+    if artifact.prompt.is_some() || artifact.tokens.is_some() {
+        let provenance = artifact
+            .certificate
+            .as_ref()
+            .and_then(|certificate| certificate.provenance.as_ref());
+        let (prompt_stored, scrubbed) = certificate::prompt_state(
+            artifact.prompt.is_some(),
+            artifact.tokens.is_some(),
+            provenance,
+        );
+        if !prompt_stored
+            || scrubbed
+            || !provenance.is_some_and(|provenance| provenance.prompt_stored)
+        {
+            anyhow::bail!(
+                "refusing to write prompt/token sidecar data without a matching provenance marker (prompt_stored=true, scrubbed=false) at {}",
+                path.as_ref().display()
+            );
+        }
+    }
+
+    let mut tensors: HashMap<String, Tensor> = HashMap::new();
+    for (i, (k, v)) in cache.iter().enumerate() {
+        tensors.insert(format!("k_{i}"), k.clone());
+        tensors.insert(format!("v_{i}"), v.clone());
+    }
+
+    candle_core::safetensors::save(&tensors, &path)?;
+    write_meta(&path, artifact)
 }
 
 /// Save a KV cache that has already been split into per-layer quantized
@@ -192,7 +330,19 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
     let num_layers = layers.len();
     let num_tokens = layers[0].1.dim(2)?;
     let dtype = target_dtype.to_string();
-    let storage_dtype = format!("{:?}", layers[0].1.dtype());
+    let storage_dtype = Some(format!("{:?}", layers[0].1.dtype()));
+    let stores_prompt = certificate::prompt_state(prompt.is_some(), tokens.is_some(), None).0;
+    let mut existing_certificate = read_certificate(&path)?.filter(|certificate| {
+        certificate_matches_artifact(
+            certificate,
+            model_name,
+            &dtype,
+            storage_dtype.as_deref(),
+            true,
+            num_layers,
+        )
+    });
+    update_prompt_marker(&mut existing_certificate, stores_prompt);
 
     let mut tensors: HashMap<String, Tensor> = HashMap::new();
     for (i, (k_s, k_q, v_s, v_q)) in layers.iter().enumerate() {
@@ -210,11 +360,14 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
         num_layers,
         num_tokens,
         dtype,
-        storage_dtype: Some(storage_dtype),
+        storage_dtype,
         nbytes,
         quantized: true,
         prompt,
         tokens,
+        certificate: existing_certificate,
+        base_digest: None,
+        artifact_kind: default_artifact_kind(),
     };
     write_meta(&path, &artifact)?;
     Ok(artifact)
@@ -298,6 +451,9 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
             quantized: false,
             prompt: None,
             tokens: None,
+            certificate: None,
+            base_digest: None,
+            artifact_kind: default_artifact_kind(),
         },
     ))
 }
@@ -431,6 +587,9 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
         quantized,
         prompt: None,
         tokens: None,
+        certificate: None,
+        base_digest: None,
+        artifact_kind: default_artifact_kind(),
     })
 }
 
@@ -611,6 +770,200 @@ mod tests {
         assert_eq!(artifact.dtype, "I8");
         assert_eq!(artifact.storage_dtype.as_deref(), Some("U8"));
         assert!(artifact.quantized);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_sidecar_defaults_to_ordinary_artifact_kind() -> Result<()> {
+        let legacy = r#"{
+            "model_name": "legacy-model",
+            "num_layers": 1,
+            "num_tokens": 4,
+            "dtype": "F16",
+            "storage_dtype": "F16",
+            "nbytes": 100,
+            "quantized": false
+        }"#;
+        let artifact: KVArtifact = serde_json::from_str(legacy)?;
+        assert_eq!(artifact.artifact_kind, "artifact");
+        assert_eq!(artifact.base_digest, None);
+        Ok(())
+    }
+
+    #[test]
+    fn save_raw_kv_writes_supplied_metadata_and_refuses_certified_paths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("raw.kv");
+        let cache = make_cache(2, 5);
+        let mut artifact = save_kv(&cache, &path, "test-model")?;
+        artifact.model_name = "supplied-model".to_string();
+        artifact.artifact_kind = "delta".to_string();
+
+        save_raw_kv(&cache, &path, &artifact)?;
+        assert_eq!(read_meta(&path)?, Some(artifact.clone()));
+
+        let cert = Certificate::from_layers(&cache, "test-model", "F16", Some("F16"), false)?;
+        crate::local::certificate::write_certificate(&path, &cert)?;
+        let err = save_raw_kv(&cache, &path, &artifact)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("certificate"),
+            "certified paths must be protected, got: {err}"
+        );
+
+        let err = save_raw_kv(&Vec::new(), dir.path().join("empty.kv"), &artifact)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("empty"), "unexpected error: {err}");
+        Ok(())
+    }
+
+    #[test]
+    fn resave_updates_prompt_marker_on_preserved_certificate() -> Result<()> {
+        use crate::local::certificate::{
+            CERTIFICATE_SCHEMA, KvLayout, Provenance, Verification, write_certificate,
+        };
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("marker.kv");
+        let cache = make_cache(1, 3);
+        let cert = Certificate {
+            schema: CERTIFICATE_SCHEMA,
+            model_name: "test-model".to_string(),
+            model_config_sha256: None,
+            tokenizer_sha256: None,
+            kv_layout: KvLayout {
+                num_layers: 1,
+                num_kv_heads: 4,
+                head_dim: 16,
+            },
+            rope: None,
+            dtype: "F16".to_string(),
+            storage_dtype: Some("F16".to_string()),
+            quantized: false,
+            verification: Some(Verification::token_exact(3, true)),
+            provenance: Some(Provenance {
+                source: None,
+                license: None,
+                transform_chain: vec!["verify".to_string()],
+                prompt_stored: true,
+                scrubbed: true,
+            }),
+        };
+        save_kv(&cache, &path, "test-model")?;
+        write_certificate(&path, &cert)?;
+
+        let with_text = save_kv_with_meta(
+            &cache,
+            &path,
+            "test-model",
+            Some("prompt".to_string()),
+            Some(vec![1, 2, 3]),
+        )?;
+        let provenance = with_text
+            .certificate
+            .as_ref()
+            .and_then(|c| c.provenance.as_ref())
+            .expect("preserved provenance");
+        assert!(provenance.prompt_stored);
+        assert!(!provenance.scrubbed, "storing text reopens the scrub flag");
+
+        let without_text = save_kv_with_meta(&cache, &path, "test-model", None, None)?;
+        let provenance = without_text
+            .certificate
+            .as_ref()
+            .and_then(|c| c.provenance.as_ref())
+            .expect("preserved provenance");
+        assert!(!provenance.prompt_stored);
+        Ok(())
+    }
+
+    #[test]
+    fn resave_with_prompt_creates_provenance_on_legacy_certificate() -> Result<()> {
+        use crate::local::certificate::{CERTIFICATE_SCHEMA, KvLayout, write_certificate};
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("legacy_cert.kv");
+        let cache = make_cache(1, 3);
+        let legacy = Certificate {
+            schema: CERTIFICATE_SCHEMA,
+            model_name: "test-model".to_string(),
+            model_config_sha256: None,
+            tokenizer_sha256: None,
+            kv_layout: KvLayout {
+                num_layers: 1,
+                num_kv_heads: 4,
+                head_dim: 16,
+            },
+            rope: None,
+            dtype: "F16".to_string(),
+            storage_dtype: Some("F16".to_string()),
+            quantized: false,
+            verification: Some(crate::local::certificate::Verification::token_exact(
+                3, true,
+            )),
+            provenance: None,
+        };
+        save_kv(&cache, &path, "test-model")?;
+        write_certificate(&path, &legacy)?;
+
+        let saved = save_kv_with_meta(
+            &cache,
+            &path,
+            "test-model",
+            Some("prompt".to_string()),
+            Some(vec![1, 2, 3]),
+        )?;
+        let provenance = saved
+            .certificate
+            .as_ref()
+            .and_then(|cert| cert.provenance.as_ref())
+            .expect("provenance created for stored prompt");
+        assert!(provenance.prompt_stored);
+        assert!(!provenance.scrubbed);
+        assert!(provenance.transform_chain.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn save_raw_kv_fails_closed_on_prompt_data_without_matching_marker() -> Result<()> {
+        use crate::local::certificate::Provenance;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("raw.kv");
+        let cache = make_cache(1, 3);
+        save_kv(&cache, &path, "test-model")?;
+        let mut artifact = read_meta(&path)?.expect("sidecar");
+        artifact.prompt = Some("stored prompt".to_string());
+        artifact.tokens = Some(vec![1, 2, 3]);
+        artifact.certificate = Some(Certificate::from_layers(
+            &cache,
+            "test-model",
+            "F16",
+            Some("F16"),
+            false,
+        )?);
+
+        let err = save_raw_kv(&cache, &path, &artifact)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("provenance marker"),
+            "expected marker error, got: {err}"
+        );
+
+        let mut cert = artifact.certificate.clone().expect("certificate");
+        cert.provenance = Some(Provenance {
+            source: None,
+            license: None,
+            transform_chain: Vec::new(),
+            prompt_stored: true,
+            scrubbed: false,
+        });
+        artifact.certificate = Some(cert);
+        save_raw_kv(&cache, &path, &artifact)?;
+        assert_eq!(read_meta(&path)?, Some(artifact));
         Ok(())
     }
 
