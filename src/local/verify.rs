@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use candle_core::DType;
@@ -10,7 +11,40 @@ use crate::local::continuation::generate;
 use crate::local::kv_io;
 use crate::local::prefill::prefill;
 use crate::local::tokenize::{encode, encode_for_cache};
+use crate::local::transform_write::{self, Tensors, TransformSpec};
+use crate::models::KVCache;
 use crate::models::engine::{load_model, resolve_revision};
+
+/// Write the cache that a token-exact comparison is about to certify. Any
+/// earlier claim at the output path is discarded by the safe write Module
+/// before these tensors land.
+pub(crate) fn write_verify_artifact(
+    cache: &KVCache,
+    path: &Path,
+    model: &str,
+    context: &str,
+    ctx_tokens: &[u32],
+) -> Result<kv_io::KVArtifact> {
+    let first = cache.first().context("verify produced no KV layers")?;
+    let dtype = format!("{:?}", first.0.dtype());
+    let storage_dtype = dtype.clone();
+    transform_write::write_transformed_files(
+        TransformSpec {
+            output: path,
+            inputs: &[],
+            model_name: model,
+            dtype: &dtype,
+            storage_dtype: Some(&storage_dtype),
+            quantized: false,
+            num_tokens: first.0.dim(2)?,
+            prompt: Some(context.to_string()),
+            tokens: Some(ctx_tokens.to_vec()),
+            artifact_kind: kv_io::default_artifact_kind(),
+            base_digest: None,
+        },
+        Tensors::Raw(cache),
+    )
+}
 
 pub fn run(args: VerifyArgs) -> Result<()> {
     let mut bundle = load_model(
@@ -48,13 +82,7 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     if let Some(parent) = kv_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let art = kv_io::save_kv_with_meta(
-        &cache,
-        &kv_path,
-        &args.model,
-        Some(context.clone()),
-        Some(ctx_tokens.clone()),
-    )?;
+    let art = write_verify_artifact(&cache, &kv_path, &args.model, &context, &ctx_tokens)?;
     println!(
         "saved KV: {} tokens, {} layers, {:.1} MB, dtype={}",
         art.num_tokens,
@@ -125,4 +153,42 @@ pub fn run(args: VerifyArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candle_core::{Device, Tensor};
+
+    fn cache() -> crate::models::KVCache {
+        let device = Device::Cpu;
+        vec![(
+            Tensor::zeros((1, 2, 4, 8), DType::F16, &device).unwrap(),
+            Tensor::zeros((1, 2, 4, 8), DType::F16, &device).unwrap(),
+        )]
+    }
+
+    #[test]
+    fn verify_write_discards_stale_verification_before_tensors_land() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("verify.kv");
+        let cache = cache();
+        kv_io::save_kv_with_meta(&cache, &path, "test-model", None, None)?;
+        let mut stale = Certificate::from_layers(&cache, "test-model", "F16", Some("F16"), false)?;
+        stale.verification = Some(Verification::token_exact(4, true));
+        certificate::write_certificate(&path, &stale)?;
+
+        let written = write_verify_artifact(&cache, &path, "test-model", "context", &[1, 2, 3])?;
+        let sidecar = kv_io::read_kv_metadata(&path)?;
+        assert!(
+            sidecar.certificate.is_none(),
+            "verify must not leave an earlier claim attached to rewritten tensors: {:?}",
+            sidecar.certificate
+        );
+        assert_eq!(sidecar.prompt.as_deref(), Some("context"));
+        assert_eq!(sidecar.tokens, Some(vec![1, 2, 3]));
+        assert_eq!(sidecar.nbytes, written.nbytes);
+        assert_eq!(sidecar.nbytes, fs::metadata(&path)?.len());
+        Ok(())
+    }
 }
