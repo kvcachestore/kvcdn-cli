@@ -160,4 +160,21 @@ mod tests {
             "no cert"
         );
     }
+
+    #[test]
+    fn hosted_list_does_not_label_forged_verification_as_verified() {
+        let mut forged = certificate_with_verification(true);
+        forged["schema"] = serde_json::json!(2);
+        assert_eq!(
+            verification_status(&artifact_with_certificate(Some(forged))),
+            "unverified"
+        );
+
+        let mut prefix_only = certificate_with_verification(true);
+        prefix_only["verification"]["method"] = serde_json::json!("prefix-match");
+        assert_eq!(
+            verification_status(&artifact_with_certificate(Some(prefix_only))),
+            "unverified"
+        );
+    }
 }
