@@ -12,9 +12,10 @@ use serde::Serialize;
 
 use crate::cli::{AuditArgs, ScrubArgs};
 use crate::local::certificate::{
-    self, Certificate, Provenance, ensure_output_is_not_certified, write_certificate,
+    Certificate, Provenance, ensure_output_is_not_certified, write_certificate,
 };
 use crate::local::kv_io::{self, KVArtifact};
+use crate::local::markers;
 
 pub const FINDING_SIDECAR_PROMPT_TEXT: &str = "sidecar_prompt_text";
 pub const FINDING_SIDECAR_TOKEN_IDS: &str = "sidecar_token_ids";
@@ -35,25 +36,13 @@ fn finding(code: &str, message: &str) -> Finding {
     }
 }
 
-/// Report whether prompt material is stored in the sidecar (now or earlier)
-/// and whether it has genuinely been scrubbed. Observed sidecar contents win
-/// over a self-reported `scrubbed` marker.
-pub fn prompt_state(artifact: &KVArtifact, certificate: Option<&Certificate>) -> (bool, bool) {
-    certificate::prompt_state(
-        artifact.prompt.is_some(),
-        artifact.tokens.is_some(),
-        certificate.and_then(|certificate| certificate.provenance.as_ref()),
-    )
-}
-
 /// Pure, sidecar-only audit. No tensor data is read or written here.
 pub fn findings(artifact: &KVArtifact) -> Vec<Finding> {
     let marker = artifact
         .certificate
         .as_ref()
         .and_then(|certificate| certificate.provenance.as_ref());
-    let stored_now =
-        certificate::prompt_state(artifact.prompt.is_some(), artifact.tokens.is_some(), None).0;
+    let stored_now = markers::from_artifact(artifact, None).prompt_stored;
     let mut found = Vec::new();
 
     if artifact.prompt.is_some() {
@@ -157,7 +146,8 @@ pub mod scrub {
         written.artifact_kind = artifact.artifact_kind.clone();
         kv_io::write_meta(output, &written)?;
 
-        let (source_prompt_stored, _) = prompt_state(&artifact, artifact.certificate.as_ref());
+        let (source_prompt_stored, _) =
+            markers::portal_wire(&artifact, artifact.certificate.as_ref());
         let mut certificate = match artifact.certificate {
             Some(certificate) => certificate,
             None => Certificate::from_layers(
@@ -199,8 +189,9 @@ mod tests {
 
     use super::*;
     use crate::cli::ScrubArgs;
+    use crate::local::certificate;
     use crate::local::certificate::{
-        self, CERTIFICATE_SCHEMA, Certificate, KvLayout, Provenance, Verification,
+        CERTIFICATE_SCHEMA, Certificate, KvLayout, Provenance, Verification,
     };
     use crate::local::kv_io::{self, KVArtifact};
     use crate::local::kv_quant;
@@ -308,7 +299,7 @@ mod tests {
 
         // Observed sidecar data wins over the self-reported marker.
         assert_eq!(
-            prompt_state(&stored, stored.certificate.as_ref()),
+            markers::portal_wire(&stored, stored.certificate.as_ref()),
             (true, false)
         );
         let found = findings(&stored);
@@ -342,7 +333,7 @@ mod tests {
             Some(sample_provenance(true)),
         ));
         assert_eq!(
-            prompt_state(&clean, clean.certificate.as_ref()),
+            markers::portal_wire(&clean, clean.certificate.as_ref()),
             (true, true)
         );
         assert!(findings(&clean).is_empty());

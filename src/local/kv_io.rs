@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 use candle_core::{DType, Device, Tensor};
 use serde::{Deserialize, Serialize};
 
-use crate::local::certificate::{self, Certificate, Provenance, read_certificate};
+use crate::local::certificate::{Certificate, Provenance, read_certificate};
+use crate::local::markers;
 use crate::models::KVCache;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,7 +186,7 @@ fn update_prompt_marker(cert: &mut Option<Certificate>, stores_prompt: bool) {
     let provenance = cert.provenance.as_mut().expect("provenance initialised");
     // Use the one shared derivation so writers cannot disagree about what
     // "stored" means. Here the observed state is exactly what we are writing.
-    let (prompt_stored, _) = certificate::prompt_state(stores_prompt, stores_prompt, None);
+    let (prompt_stored, _) = markers::observed(stores_prompt, stores_prompt, None).wire();
     provenance.prompt_stored = prompt_stored;
     if stores_prompt {
         provenance.scrubbed = false;
@@ -213,7 +214,8 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
     // Re-saving preserves a certificate only while it still describes this
     // artifact. Malformed sidecars surface as errors instead of being silently
     // overwritten.
-    let stores_prompt = certificate::prompt_state(prompt.is_some(), tokens.is_some(), None).0;
+    let stores_prompt =
+        markers::from_options(prompt.as_deref(), tokens.as_deref(), None).prompt_stored;
     let mut existing_certificate = read_certificate(&path)?.filter(|certificate| {
         certificate_matches_artifact(
             certificate,
@@ -279,11 +281,8 @@ pub fn save_raw_kv<P: AsRef<Path>>(cache: &KVCache, path: P, artifact: &KVArtifa
             .certificate
             .as_ref()
             .and_then(|certificate| certificate.provenance.as_ref());
-        let (prompt_stored, scrubbed) = certificate::prompt_state(
-            artifact.prompt.is_some(),
-            artifact.tokens.is_some(),
-            provenance,
-        );
+        let (prompt_stored, scrubbed) =
+            markers::from_artifact(artifact, artifact.certificate.as_ref()).wire();
         if !prompt_stored
             || scrubbed
             || !provenance.is_some_and(|provenance| provenance.prompt_stored)
@@ -331,7 +330,8 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
     let num_tokens = layers[0].1.dim(2)?;
     let dtype = target_dtype.to_string();
     let storage_dtype = Some(format!("{:?}", layers[0].1.dtype()));
-    let stores_prompt = certificate::prompt_state(prompt.is_some(), tokens.is_some(), None).0;
+    let stores_prompt =
+        markers::from_options(prompt.as_deref(), tokens.as_deref(), None).prompt_stored;
     let mut existing_certificate = read_certificate(&path)?.filter(|certificate| {
         certificate_matches_artifact(
             certificate,
