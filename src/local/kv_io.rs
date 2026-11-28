@@ -255,6 +255,41 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
     Ok(artifact)
 }
 
+/// Write raw KV tensor bytes only. Sidecar values are owned by the safe
+/// transform write Module, which fills in derived fields once.
+pub(crate) fn write_raw_tensors<P: AsRef<Path>>(cache: &KVCache, path: P) -> Result<()> {
+    if cache.is_empty() {
+        anyhow::bail!("cannot save empty KV cache");
+    }
+    let mut tensors: HashMap<String, Tensor> = HashMap::new();
+    for (i, (k, v)) in cache.iter().enumerate() {
+        tensors.insert(format!("k_{i}"), k.clone());
+        tensors.insert(format!("v_{i}"), v.clone());
+    }
+    candle_core::safetensors::save(&tensors, &path)?;
+    Ok(())
+}
+
+/// Write quantized tensor bytes only, leaving sidecar values to the safe
+/// transform write Module.
+pub(crate) fn write_quantized_tensors<P: AsRef<Path>>(
+    layers: &[(Tensor, Tensor, Tensor, Tensor)],
+    path: P,
+) -> Result<()> {
+    if layers.is_empty() {
+        anyhow::bail!("cannot save empty quantized KV cache");
+    }
+    let mut tensors: HashMap<String, Tensor> = HashMap::new();
+    for (i, (k_s, k_q, v_s, v_q)) in layers.iter().enumerate() {
+        tensors.insert(format!("k_{i}_q"), k_q.clone());
+        tensors.insert(format!("k_{i}_s"), k_s.clone());
+        tensors.insert(format!("v_{i}_q"), v_q.clone());
+        tensors.insert(format!("v_{i}_s"), v_s.clone());
+    }
+    candle_core::safetensors::save(&tensors, &path)?;
+    Ok(())
+}
+
 /// Write an already-transformed KV cache without rescaling, dequantizing, or
 /// re-quantizing its tensors. The supplied sidecar metadata is written as-is.
 ///
@@ -294,13 +329,7 @@ pub fn save_raw_kv<P: AsRef<Path>>(cache: &KVCache, path: P, artifact: &KVArtifa
         }
     }
 
-    let mut tensors: HashMap<String, Tensor> = HashMap::new();
-    for (i, (k, v)) in cache.iter().enumerate() {
-        tensors.insert(format!("k_{i}"), k.clone());
-        tensors.insert(format!("v_{i}"), v.clone());
-    }
-
-    candle_core::safetensors::save(&tensors, &path)?;
+    write_raw_tensors(cache, &path)?;
     write_meta(&path, artifact)
 }
 
@@ -344,15 +373,7 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
     });
     update_prompt_marker(&mut existing_certificate, stores_prompt);
 
-    let mut tensors: HashMap<String, Tensor> = HashMap::new();
-    for (i, (k_s, k_q, v_s, v_q)) in layers.iter().enumerate() {
-        tensors.insert(format!("k_{i}_q"), k_q.clone());
-        tensors.insert(format!("k_{i}_s"), k_s.clone());
-        tensors.insert(format!("v_{i}_q"), v_q.clone());
-        tensors.insert(format!("v_{i}_s"), v_s.clone());
-    }
-
-    candle_core::safetensors::save(&tensors, &path)?;
+    write_quantized_tensors(layers, &path)?;
 
     let nbytes = fs::metadata(&path)?.len();
     let artifact = KVArtifact {

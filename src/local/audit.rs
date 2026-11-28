@@ -16,6 +16,7 @@ use crate::local::certificate::{
 };
 use crate::local::kv_io::{self, KVArtifact};
 use crate::local::markers;
+use crate::local::transform_write::same_inode;
 
 pub const FINDING_SIDECAR_PROMPT_TEXT: &str = "sidecar_prompt_text";
 pub const FINDING_SIDECAR_TOKEN_IDS: &str = "sidecar_token_ids";
@@ -83,20 +84,6 @@ pub fn run(args: AuditArgs) -> Result<()> {
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
-}
-
-#[cfg(unix)]
-fn same_inode(a: &Path, b: &Path) -> std::io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(a), Ok(b)) => Ok(a.dev() == b.dev() && a.ino() == b.ino()),
-        _ => Ok(false),
-    }
-}
-
-#[cfg(not(unix))]
-fn same_inode(_a: &Path, _b: &Path) -> std::io::Result<bool> {
-    Ok(false)
 }
 
 /// Sidecar scrubbing: writes a new artifact, leaving the source untouched.
