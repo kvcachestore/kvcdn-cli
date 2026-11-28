@@ -20,8 +20,15 @@ fn parse_csv(path: &std::path::Path) -> Result<Vec<BenchRow>> {
             continue;
         }
         let cols: Vec<&str> = line.split(',').collect();
-        if cols.len() != 6 {
-            anyhow::bail!("invalid CSV row {}: {}", i + 1, line);
+        // Legacy benchmark CSVs have 6 columns; --artifact CSVs have 10.
+        // Plotting only needs the first three (tokens, prefill_s, kv_attn_s).
+        if cols.len() != 6 && cols.len() != 10 {
+            anyhow::bail!(
+                "invalid CSV row {}: expected 6 or 10 columns, got {}: {}",
+                i + 1,
+                cols.len(),
+                line
+            );
         }
         rows.push(BenchRow {
             tokens: cols[0]
@@ -265,6 +272,40 @@ mod tests {
         )?;
         writeln!(file, "128,0.0100,0.0005,1.0,5.0,20.00")?;
         writeln!(file, "256,0.0200,0.0010,2.0,5.0,20.00")?;
+
+        run_with_paths(&csv_path, &png_path, 1000, "test-model")?;
+
+        let meta = fs::metadata(&png_path)?;
+        assert!(meta.len() > 0, "plot PNG was empty");
+        Ok(())
+    }
+
+    #[test]
+    fn plot_produces_png_from_artifact_csv() -> Result<()> {
+        register_font_once()?;
+
+        let dir = tempfile::tempdir()?;
+        let csv_path = dir.path().join("artifact_bench.csv");
+        let png_path = dir.path().join("artifact_out.png");
+
+        let mut file = fs::File::create(&csv_path)?;
+        writeln!(
+            file,
+            "tokens,prefill_s,kv_attn_s,kv_mb,prefill_gflops,speedup_compute,artifact_load_s,resident_step_s,speedup_e2e,context_source"
+        )?;
+        writeln!(
+            file,
+            "128,0.0100,0.0005,1.0,5.0,20.00,0.0003,0.0004,14.29,artifact_tokens"
+        )?;
+        writeln!(
+            file,
+            "256,0.0200,0.0010,2.0,5.0,20.00,0.0006,0.0008,11.11,synthetic"
+        )?;
+
+        let rows = parse_csv(&csv_path)?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].tokens, 128);
+        assert!((rows[0].prefill_s - 0.01).abs() < f64::EPSILON);
 
         run_with_paths(&csv_path, &png_path, 1000, "test-model")?;
 

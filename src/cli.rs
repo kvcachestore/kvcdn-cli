@@ -96,7 +96,7 @@ pub struct BenchmarkArgs {
     pub context_file: Option<String>,
     /// Path to an unquantized .kv artifact to load and time end to end.
     /// The artifact length is used; --lengths and --context-file cannot be combined with this flag.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["lengths", "context_file"])]
     pub artifact: Option<String>,
     /// Question appended to the context to trigger continuation generation.
     #[arg(
@@ -255,6 +255,42 @@ mod tests {
     fn quant_args_target_dtype_still_works() {
         let args = QuantArgs::try_parse_from(["kvcdn", "--target-dtype", "F16"]).unwrap();
         assert_eq!(args.target_dtype, "F16");
+    }
+
+    #[test]
+    fn benchmark_artifact_parses_alone() {
+        let args = BenchmarkArgs::try_parse_from(["kvcdn", "--artifact", "context.kv"]).unwrap();
+        assert_eq!(args.artifact.as_deref(), Some("context.kv"));
+        assert_eq!(args.lengths, None);
+        assert_eq!(args.context_file, None);
+    }
+
+    #[test]
+    fn benchmark_artifact_conflicts_with_lengths() {
+        let err = BenchmarkArgs::try_parse_from([
+            "kvcdn",
+            "--artifact",
+            "context.kv",
+            "--lengths",
+            "128,256",
+        ])
+        .err()
+        .expect("--artifact and --lengths must conflict");
+        assert!(err.to_string().contains("cannot be used with"), "{err}");
+    }
+
+    #[test]
+    fn benchmark_artifact_conflicts_with_context_file() {
+        let err = BenchmarkArgs::try_parse_from([
+            "kvcdn",
+            "--artifact",
+            "context.kv",
+            "--context-file",
+            "context.txt",
+        ])
+        .err()
+        .expect("--artifact and --context-file must conflict");
+        assert!(err.to_string().contains("cannot be used with"), "{err}");
     }
 
     #[test]
