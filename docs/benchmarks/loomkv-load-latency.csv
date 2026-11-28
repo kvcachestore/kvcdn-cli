@@ -1,0 +1,4 @@
+variant,bytes,median_load_s,over_raw
+raw,16060712,0.004632,1.00x
+zstd,14725671,0.041628,8.99x
+loomkv-lite,16063792,0.081325,17.56x

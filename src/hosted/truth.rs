@@ -63,6 +63,7 @@ mod tests {
             dtype: "F16".to_string(),
             storage_dtype: None,
             quantized: false,
+            storage_codec: None,
             verification: Some(verification),
             provenance: None,
         }

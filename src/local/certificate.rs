@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::local::kv_io::{self, read_meta, write_meta};
+use crate::local::lossless::StorageCodec;
 use crate::models::{Cache, KVCache};
 
 /// Version of the compatibility certificate schema written by this build.
@@ -38,6 +39,9 @@ pub struct Certificate {
     #[serde(default)]
     pub storage_dtype: Option<String>,
     pub quantized: bool,
+    /// Lossless artifact codec metadata. Absent means raw tensor bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_codec: Option<StorageCodec>,
     #[serde(default)]
     pub verification: Option<Verification>,
     #[serde(default)]
@@ -127,6 +131,7 @@ impl Certificate {
             dtype: dtype.to_string(),
             storage_dtype: storage_dtype.map(str::to_string),
             quantized,
+            storage_codec: None,
             verification: None,
             provenance: None,
         })
@@ -156,6 +161,7 @@ impl Certificate {
             dtype: dtype.to_string(),
             storage_dtype: storage_dtype.map(str::to_string),
             quantized,
+            storage_codec: None,
             verification: None,
             provenance: None,
         }
@@ -231,6 +237,7 @@ mod tests {
             dtype: "F16".to_string(),
             storage_dtype: Some("F16".to_string()),
             quantized: false,
+            storage_codec: None,
             verification: Some(Verification {
                 method: "logit-delta".to_string(),
                 passed: true,
@@ -442,6 +449,7 @@ mod tests {
                 "quantized",
                 Certificate {
                     quantized: true,
+                    storage_codec: None,
                     ..matching.clone()
                 },
             ),
@@ -479,6 +487,7 @@ mod tests {
         )?;
         let matching_quantized = Certificate {
             quantized: true,
+            storage_codec: None,
             storage_dtype: Some("U8".to_string()),
             ..matching.clone()
         };
