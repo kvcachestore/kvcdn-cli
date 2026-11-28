@@ -15,4 +15,5 @@ pub mod quant;
 pub mod search;
 pub mod search_tree;
 pub mod tokenize;
+pub(crate) mod transform_write;
 pub mod verify;
