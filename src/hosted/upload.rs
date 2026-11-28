@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek};
+use std::path::PathBuf;
 
 /// Lineage/provenance flags cannot be attached to an already existing
 /// artifact. Returns the warning text when a deduplicated upload would
@@ -60,29 +61,38 @@ fn artifact_kind_for_parent(parent: Option<&str>) -> Option<String> {
     parent.map(|_| "derived".to_string())
 }
 
-pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
-    let cfg = Config::load(
-        args.api_url,
-        args.issuer_url,
-        args.client_id,
-        args.org,
-        args.project,
-        args.api_key,
-    )?;
+/// Inputs to the local-to-Portal upload Seam, kept independent of CLI parsing
+/// so the wire values can be exercised against a mock Portal.
+#[derive(Debug, Clone)]
+pub(crate) struct UploadSpec {
+    pub path: PathBuf,
+    pub name: String,
+    pub visibility: String,
+    pub parent: Option<String>,
+    pub transform: Option<String>,
+    pub source: Option<String>,
+    pub license: Option<String>,
+}
 
-    cfg.require_hosted()?;
-    let org = cfg.default_org.clone();
-    let project = cfg.default_project.clone();
-    let path = &args.path;
+struct PreparedUpload {
+    meta: UploadMeta,
+    file: File,
+    sha256: String,
+    size_bytes: u64,
+    display_path: String,
+}
 
-    // Read artifact metadata, then hash and upload the file using a single handle.
+/// Read the artifact once and derive every Portal wire value through the
+/// marker truth Module. Presence of an empty token vector counts as storage.
+fn prepare_upload(spec: &UploadSpec) -> Result<PreparedUpload> {
+    let path = &spec.path;
     let artifact = kv_io::read_kv_metadata(path)
-        .with_context(|| format!("failed to read artifact metadata from {path}"))?;
+        .with_context(|| format!("failed to read artifact metadata from {}", path.display()))?;
     reject_delta_upload(&artifact)?;
 
     let mut certificate = certificate::read_certificate(path)
-        .with_context(|| format!("failed to read certificate from {path}"))?;
-    if args.source.is_some() || args.license.is_some() || args.transform.is_some() {
+        .with_context(|| format!("failed to read certificate from {}", path.display()))?;
+    if spec.source.is_some() || spec.license.is_some() || spec.transform.is_some() {
         let Some(cert) = certificate.as_mut() else {
             bail!("artifact has no certificate; provenance flags require a certified artifact");
         };
@@ -93,21 +103,21 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
             prompt_stored: false,
             scrubbed: false,
         });
-        if args.source.is_some() {
-            provenance.source = args.source.clone();
+        if spec.source.is_some() {
+            provenance.source = spec.source.clone();
         }
-        if args.license.is_some() {
-            provenance.license = args.license.clone();
+        if spec.license.is_some() {
+            provenance.license = spec.license.clone();
         }
-        if let Some(transform) = &args.transform {
+        if let Some(transform) = &spec.transform {
             provenance.transform_chain.push(transform.clone());
         }
     }
 
-    let mut file = File::open(path).with_context(|| format!("failed to open {path}"))?;
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let size_bytes = file
         .metadata()
-        .with_context(|| format!("failed to read metadata for {path}"))?
+        .with_context(|| format!("failed to read metadata for {}", path.display()))?
         .len();
 
     let sha256 = {
@@ -117,7 +127,7 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         loop {
             let n = reader
                 .read(&mut buf)
-                .with_context(|| format!("failed to read {path} while hashing"))?;
+                .with_context(|| format!("failed to read {} while hashing", path.display()))?;
             if n == 0 {
                 break;
             }
@@ -131,18 +141,10 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
     let tokens = artifact.tokens.as_deref().unwrap_or(&[]);
     let prefixes = prefix_hashes(tokens);
     let digest = content_digest(&artifact, &sha256);
-    // Forward the sidecar's prompt state truthfully: the portal rejects public
-    // uploads of stored prompts that are not marked as scrubbed.
-    let (prompt_stored, scrubbed) = certificate::prompt_state(
-        artifact.prompt.is_some(),
-        artifact.tokens.is_some(),
-        certificate
-            .as_ref()
-            .and_then(|certificate| certificate.provenance.as_ref()),
-    );
+    let markers = crate::local::markers::from_artifact(&artifact, certificate.as_ref());
 
     let meta = UploadMeta {
-        name: args.name,
+        name: spec.name.clone(),
         size_bytes,
         sha256: sha256.clone(),
         dtype: artifact.dtype,
@@ -150,19 +152,41 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         num_tokens: artifact.num_tokens,
         num_layers: artifact.num_layers,
         quantized: artifact.quantized,
-        visibility: args.visibility.clone(),
+        visibility: spec.visibility.clone(),
         certificate,
-        parent_artifact_id: args.parent.clone(),
-        artifact_kind: artifact_kind_for_parent(args.parent.as_deref()),
+        parent_artifact_id: spec.parent.clone(),
+        artifact_kind: artifact_kind_for_parent(spec.parent.as_deref()),
         content_digest: Some(digest),
         prefix_64: prefixes.prefix_64,
         prefix_256: prefixes.prefix_256,
         prefix_512: prefixes.prefix_512,
-        prompt_stored,
-        scrubbed,
+        prompt_stored: markers.prompt_stored,
+        scrubbed: markers.scrubbed,
     };
 
-    let mut client = ApiClient::new(cfg)?;
+    Ok(PreparedUpload {
+        meta,
+        file,
+        sha256,
+        size_bytes,
+        display_path: spec.path.to_string_lossy().to_string(),
+    })
+}
+
+/// One upload Adapter over the Portal Seam. Returns whether the Portal
+/// deduplicated the Artifact, in which case no tensor bytes are transferred.
+fn upload_prepared(
+    prepared: PreparedUpload,
+    client: &mut ApiClient,
+    spec: &UploadSpec,
+) -> Result<bool> {
+    let PreparedUpload {
+        meta,
+        mut file,
+        sha256,
+        size_bytes,
+        display_path,
+    } = prepared;
     let init = client
         .init_upload(&meta)
         .context("failed to initiate upload")?;
@@ -172,22 +196,19 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
             init.artifact_id
         );
         if let Some(warning) = ignored_lineage_flags_warning(
-            args.parent.as_deref(),
-            args.transform.as_deref(),
-            args.source.as_deref(),
-            args.license.as_deref(),
+            spec.parent.as_deref(),
+            spec.transform.as_deref(),
+            spec.source.as_deref(),
+            spec.license.as_deref(),
         ) {
             eprintln!("warning: {warning}");
         }
-        return Ok(());
+        return Ok(true);
     }
-    println!(
-        "uploading to {} (org: {}, project: {})",
-        init.upload_url, org, project
-    );
+    println!("uploading to {}", init.upload_url);
 
     file.rewind()
-        .with_context(|| format!("failed to rewind {path}"))?;
+        .with_context(|| format!("failed to rewind {display_path}"))?;
 
     HttpTransfer::new()
         .upload(&init.upload_url, Box::new(file), size_bytes)
@@ -197,14 +218,47 @@ pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
         .complete_upload(&init.artifact_id, Some(&sha256), Some(size_bytes))
         .context("upload completed but server-side verification failed")?;
 
-    println!("Uploaded {} as artifact {}", args.path, init.artifact_id);
+    println!("Uploaded {} as artifact {}", display_path, init.artifact_id);
+    Ok(false)
+}
+
+pub fn run(args: crate::cli::UploadArgs) -> Result<()> {
+    let cfg = Config::load(
+        args.api_url,
+        args.issuer_url,
+        args.client_id,
+        args.org,
+        args.project,
+        args.api_key,
+    )?;
+
+    cfg.require_hosted()?;
+    println!(
+        "uploading artifact to org: {}, project: {}",
+        cfg.default_org, cfg.default_project
+    );
+    let spec = UploadSpec {
+        path: PathBuf::from(&args.path),
+        name: args.name,
+        visibility: args.visibility,
+        parent: args.parent,
+        transform: args.transform,
+        source: args.source,
+        license: args.license,
+    };
+    let prepared = prepare_upload(&spec)?;
+    let mut client = ApiClient::new(cfg)?;
+    upload_prepared(prepared, &mut client, &spec)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hosted::credential_store::StaticCredentialStore;
     use crate::local::certificate::{CERTIFICATE_SCHEMA, Certificate, KvLayout, Provenance};
+    use mockito::Matcher;
+    use serde_json::json;
 
     fn artifact_of_kind(kind: &str) -> KVArtifact {
         KVArtifact {
@@ -266,14 +320,7 @@ mod tests {
     }
 
     fn markers(artifact: &KVArtifact) -> (bool, bool) {
-        certificate::prompt_state(
-            artifact.prompt.is_some(),
-            artifact.tokens.is_some(),
-            artifact
-                .certificate
-                .as_ref()
-                .and_then(|cert| cert.provenance.as_ref()),
-        )
+        crate::local::markers::portal_wire(artifact, artifact.certificate.as_ref())
     }
 
     #[test]
@@ -332,6 +379,145 @@ mod tests {
         let json = serde_json::to_value(&meta).unwrap();
         assert_eq!(json["prompt_stored"], true);
         assert_eq!(json["scrubbed"], false);
+    }
+
+    fn fixture_spec(dir: &tempfile::TempDir) -> UploadSpec {
+        let path = dir.path().join("fixture.kv");
+        let device = candle_core::Device::Cpu;
+        let cache = vec![(
+            candle_core::Tensor::zeros((1, 2, 1, 8), candle_core::DType::F16, &device).unwrap(),
+            candle_core::Tensor::zeros((1, 2, 1, 8), candle_core::DType::F16, &device).unwrap(),
+        )];
+        kv_io::save_kv_with_meta(&cache, &path, "test-model", None, Some(Vec::new())).unwrap();
+        let cert = Certificate {
+            schema: CERTIFICATE_SCHEMA,
+            model_name: "test-model".to_string(),
+            model_config_sha256: None,
+            tokenizer_sha256: None,
+            kv_layout: KvLayout {
+                num_layers: 1,
+                num_kv_heads: 2,
+                head_dim: 8,
+            },
+            rope: None,
+            dtype: "F16".to_string(),
+            storage_dtype: Some("F16".to_string()),
+            quantized: false,
+            verification: None,
+            provenance: Some(Provenance {
+                source: None,
+                license: None,
+                transform_chain: Vec::new(),
+                prompt_stored: true,
+                scrubbed: true,
+            }),
+        };
+        certificate::write_certificate(&path, &cert).unwrap();
+        UploadSpec {
+            path,
+            name: "fixture".to_string(),
+            visibility: "private".to_string(),
+            parent: None,
+            transform: None,
+            source: None,
+            license: None,
+        }
+    }
+
+    fn seam_client(server: &mockito::Server) -> ApiClient {
+        let base = server.url();
+        let cfg = Config::load(
+            Some(base.clone()),
+            Some(base),
+            Some("test-client".to_string()),
+            None,
+            None,
+            Some("kv_test_key_123".to_string()),
+        )
+        .unwrap();
+        ApiClient::with_credential_store(
+            cfg,
+            Box::new(StaticCredentialStore::api_key(
+                "kv_test_key_123".to_string(),
+            )),
+        )
+        .unwrap()
+    }
+
+    fn marker_wire_matcher() -> Matcher {
+        Matcher::PartialJson(json!({
+            "metadata": {"name": "fixture", "prompt_stored": true, "scrubbed": false}
+        }))
+    }
+
+    #[test]
+    fn empty_token_sidecar_wires_presence_over_forged_scrubbed_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = fixture_spec(&dir);
+        let prepared = prepare_upload(&spec).unwrap();
+        assert!(prepared.meta.prompt_stored);
+        assert!(!prepared.meta.scrubbed);
+
+        let mut server = mockito::Server::new();
+        let upload_url = format!("{}/upload", server.url());
+        let init = server
+            .mock("POST", "/api/v1/artifacts/upload-url")
+            .match_header("authorization", "Bearer kv_test_key_123")
+            .match_body(marker_wire_matcher())
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(r#"{{"artifact_id":"a1","url":"{upload_url}"}}"#))
+            .create();
+        let transfer = server.mock("PUT", "/upload").with_status(200).create();
+        let confirm = server
+            .mock("POST", "/api/v1/artifacts/a1/confirm-upload")
+            .with_status(200)
+            .create();
+
+        let mut client = seam_client(&server);
+        assert!(!upload_prepared(prepared, &mut client, &spec).unwrap());
+        init.assert();
+        transfer.assert();
+        confirm.assert();
+    }
+
+    #[test]
+    fn deduplicated_upload_keeps_marker_wire_values_and_skips_transfer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = fixture_spec(&dir);
+        spec.parent = Some("parent-1".to_string());
+        spec.transform = Some("scrub".to_string());
+        let prepared = prepare_upload(&spec).unwrap();
+
+        let mut server = mockito::Server::new();
+        let init = server
+            .mock("POST", "/api/v1/artifacts/upload-url")
+            .match_body(marker_wire_matcher())
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"artifact_id":"a1","deduplicated":true}"#)
+            .create();
+        let no_transfer = server.mock("PUT", "/upload").expect(0).create();
+        let no_confirm = server
+            .mock("POST", "/api/v1/artifacts/a1/confirm-upload")
+            .expect(0)
+            .create();
+
+        let mut client = seam_client(&server);
+        assert!(upload_prepared(prepared, &mut client, &spec).unwrap());
+        init.assert();
+        no_transfer.assert();
+        no_confirm.assert();
+        assert!(
+            ignored_lineage_flags_warning(
+                spec.parent.as_deref(),
+                spec.transform.as_deref(),
+                None,
+                None
+            )
+            .is_some(),
+            "deduplicated uploads must warn that lineage flags were ignored"
+        );
     }
 
     #[test]
