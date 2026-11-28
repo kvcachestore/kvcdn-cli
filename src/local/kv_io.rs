@@ -89,6 +89,19 @@ pub fn default_artifact_kind() -> String {
     "artifact".to_string()
 }
 
+/// Token-ID prefix fingerprints kept in the sidecar after scrubbing removes
+/// the raw token IDs. They let a scrubbed artifact stay discoverable through
+/// hosted prefix search without republishing the prompt tokens.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SidecarPrefixHashes {
+    #[serde(default)]
+    pub prefix_64: Option<String>,
+    #[serde(default)]
+    pub prefix_256: Option<String>,
+    #[serde(default)]
+    pub prefix_512: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KVArtifact {
     pub model_name: String,
@@ -104,6 +117,10 @@ pub struct KVArtifact {
     /// Token IDs of the original prompt, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Vec<u32>>,
+    /// Prefix fingerprints derived from the token IDs. Populated by `scrub`
+    /// so a public, scrubbed artifact remains prefix-searchable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_hashes: Option<SidecarPrefixHashes>,
     /// Optional versioned compatibility certificate.
     #[serde(default)]
     pub certificate: Option<Certificate>,
@@ -247,6 +264,7 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
         quantized: false,
         prompt,
         tokens,
+        prefix_hashes: None,
         certificate: existing_certificate,
         base_digest: None,
         artifact_kind: default_artifact_kind(),
@@ -386,6 +404,7 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
         quantized: true,
         prompt,
         tokens,
+        prefix_hashes: None,
         certificate: existing_certificate,
         base_digest: None,
         artifact_kind: default_artifact_kind(),
@@ -463,6 +482,7 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
     Ok((
         layers,
         KVArtifact {
+            prefix_hashes: None,
             model_name: "unknown".to_string(),
             num_layers,
             num_tokens,
@@ -599,6 +619,7 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
     let nbytes = file.metadata()?.len();
 
     Ok(KVArtifact {
+        prefix_hashes: None,
         model_name: "unknown".to_string(),
         num_layers,
         num_tokens,
