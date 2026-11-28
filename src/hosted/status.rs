@@ -1,17 +1,15 @@
 use crate::hosted::api::ArtifactMeta;
+use crate::hosted::truth::token_exact_passes;
 
 /// Shared human-readable verification status for hosted artifact listings.
 pub(crate) fn verification_status(artifact: &ArtifactMeta) -> &'static str {
     let Some(certificate) = artifact.certificate.as_ref() else {
         return "no cert";
     };
-    match certificate
-        .verification
-        .as_ref()
-        .map(|verification| verification.passed)
-    {
-        Some(true) => "verified",
-        Some(false) | None => "unverified",
+    if token_exact_passes(Some(certificate), artifact.num_tokens) {
+        "verified"
+    } else {
+        "unverified"
     }
 }
 
@@ -68,5 +66,36 @@ mod tests {
             "unverified"
         );
         assert_eq!(verification_status(&artifact(None)), "no cert");
+    }
+
+    #[test]
+    fn verification_status_rejects_forged_and_inconsistent_certificates() {
+        let forgeries = [
+            serde_json::json!({"method": "prefix-match", "passed": true, "tokens": 16, "max_abs_logit_delta": 0.0}),
+            serde_json::json!({"method": "token_exact", "passed": true, "tokens": 16, "max_abs_logit_delta": 2.5}),
+            serde_json::json!({"method": "token_exact", "passed": true, "tokens": 0, "max_abs_logit_delta": 0.0}),
+            serde_json::json!({"method": "token_exact", "passed": true, "tokens": 8, "max_abs_logit_delta": 0.0}),
+        ];
+        for verification in forgeries {
+            let mut certificate = base_certificate();
+            certificate["schema"] = serde_json::json!(1);
+            certificate["verification"] = verification.clone();
+            assert_eq!(
+                verification_status(&artifact(Some(certificate))),
+                "unverified",
+                "forged claim was accepted: {verification}"
+            );
+        }
+
+        let mut future_schema = base_certificate();
+        future_schema["schema"] = serde_json::json!(2);
+        future_schema["verification"] = serde_json::json!({
+            "method": "token_exact", "passed": true,
+            "tokens": 16, "max_abs_logit_delta": 0.0
+        });
+        assert_eq!(
+            verification_status(&artifact(Some(future_schema))),
+            "unverified"
+        );
     }
 }

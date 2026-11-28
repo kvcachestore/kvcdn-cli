@@ -391,4 +391,22 @@ mod tests {
         let plain = search_args("hello");
         assert!(ignored_hosted_flags(&plain, &[]).is_empty());
     }
+
+    #[test]
+    fn search_result_table_does_not_label_prefix_only_evidence_as_verified() {
+        let mut certificate = serde_json::json!({
+            "schema": 1,
+            "model_name": "Qwen/Qwen3-0.6B",
+            "kv_layout": {"num_layers": 1, "num_kv_heads": 4, "head_dim": 8},
+            "dtype": "F16",
+            "quantized": false
+        });
+        certificate["verification"] = serde_json::json!({
+            "method": "prefix-match", "passed": true,
+            "tokens": 128, "max_abs_logit_delta": 0.0
+        });
+        let table = format_table(&[artifact_with_certificate(Some(certificate))]);
+        let row = table.lines().nth(1).expect("table row");
+        assert_eq!(columns(row)[4], "unverified", "table was {table}");
+    }
 }
