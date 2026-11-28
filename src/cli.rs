@@ -126,6 +126,23 @@ pub struct PlotArgs {
     pub max_n: usize,
 }
 
+/// Experimental: losslessly encode a raw F16/BF16 KV artifact.
+#[derive(Parser, Debug)]
+pub struct CompressArgs {
+    /// Path to the input KV artifact.
+    #[arg(long)]
+    pub input: String,
+    /// Path to write the compressed KV artifact.
+    #[arg(long)]
+    pub output: String,
+    /// Lossless representation: zstd (default) or loomkv-lite.
+    #[arg(long, default_value = "zstd")]
+    pub codec: String,
+    /// Required acknowledgement that this codec is experimental.
+    #[arg(long)]
+    pub experimental: bool,
+}
+
 /// Quantize a KV artifact and run optional token-exact verification.
 #[derive(Parser)]
 pub struct QuantArgs {

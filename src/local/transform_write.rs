@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use candle_core::Tensor;
 
 use crate::local::kv_io::{self, KVArtifact};
+use crate::local::lossless::EncodedCache;
 use crate::models::KVCache;
 
 /// Quantized layers are four tensors per KV layer: key scale, key values,
@@ -19,6 +20,8 @@ pub(crate) type QuantizedLayers = [(Tensor, Tensor, Tensor, Tensor)];
 pub(crate) enum Tensors<'a> {
     Raw(&'a KVCache),
     Quantized(&'a QuantizedLayers),
+    Encoded(&'a EncodedCache),
+    CodecPayload(&'a [u8], usize),
 }
 
 /// Sidecar values for the transformed Artifact. Everything derived from the
@@ -59,6 +62,8 @@ impl TensorWriter for FileTensorWriter<'_> {
         match self.tensors {
             Tensors::Raw(cache) => cache.len(),
             Tensors::Quantized(layers) => layers.len(),
+            Tensors::Encoded(encoded) => encoded.layers.len(),
+            Tensors::CodecPayload(_, num_layers) => num_layers,
         }
     }
 
@@ -66,6 +71,8 @@ impl TensorWriter for FileTensorWriter<'_> {
         match self.tensors {
             Tensors::Raw(cache) => kv_io::write_raw_tensors(cache, path),
             Tensors::Quantized(layers) => kv_io::write_quantized_tensors(layers, path),
+            Tensors::Encoded(encoded) => kv_io::write_encoded_tensors(encoded, path),
+            Tensors::CodecPayload(payload, _) => kv_io::write_codec_payload_tensors(payload, path),
         }
     }
 }
@@ -220,6 +227,7 @@ mod tests {
             dtype: "F16".to_string(),
             storage_dtype: Some("F16".to_string()),
             quantized: false,
+            storage_codec: None,
             verification: Some(Verification::token_exact(2, true)),
             provenance: None,
         };

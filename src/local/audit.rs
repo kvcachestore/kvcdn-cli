@@ -231,6 +231,7 @@ mod tests {
             dtype: "F16".to_string(),
             storage_dtype: Some("F16".to_string()),
             quantized: false,
+            storage_codec: None,
             verification: Some(Verification::token_exact(8, true)),
             provenance,
         }

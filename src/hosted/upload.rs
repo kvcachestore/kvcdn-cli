@@ -308,6 +308,7 @@ mod tests {
             dtype: "F16".to_string(),
             storage_dtype: Some("F16".to_string()),
             quantized: false,
+            storage_codec: None,
             verification: None,
             provenance: Some(Provenance {
                 source: None,
@@ -403,6 +404,7 @@ mod tests {
             dtype: "F16".to_string(),
             storage_dtype: Some("F16".to_string()),
             quantized: false,
+            storage_codec: None,
             verification: None,
             provenance: Some(Provenance {
                 source: None,
@@ -538,6 +540,7 @@ mod tests {
             dtype: "F16".to_string(),
             storage_dtype: Some("F16".to_string()),
             quantized: false,
+            storage_codec: None,
             verification: Some(crate::local::certificate::Verification {
                 method: "prefix-match".to_string(),
                 passed: true,
