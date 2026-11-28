@@ -74,7 +74,7 @@ mod tests {
             serde_json::json!({"method": "prefix-match", "passed": true, "tokens": 16, "max_abs_logit_delta": 0.0}),
             serde_json::json!({"method": "token_exact", "passed": true, "tokens": 16, "max_abs_logit_delta": 2.5}),
             serde_json::json!({"method": "token_exact", "passed": true, "tokens": 0, "max_abs_logit_delta": 0.0}),
-            serde_json::json!({"method": "token_exact", "passed": true, "tokens": 8, "max_abs_logit_delta": 0.0}),
+            serde_json::json!({"method": "token_exact", "passed": true, "tokens": 32, "max_abs_logit_delta": 0.0}),
         ];
         for verification in forgeries {
             let mut certificate = base_certificate();
@@ -86,6 +86,15 @@ mod tests {
                 "forged claim was accepted: {verification}"
             );
         }
+
+        // A shorter count is a genuine continuation comparison, not a forgery.
+        let mut partial = base_certificate();
+        partial["schema"] = serde_json::json!(1);
+        partial["verification"] = serde_json::json!({
+            "method": "token_exact", "passed": true,
+            "tokens": 8, "max_abs_logit_delta": 0.0
+        });
+        assert_eq!(verification_status(&artifact(Some(partial))), "verified");
 
         let mut future_schema = base_certificate();
         future_schema["schema"] = serde_json::json!(2);
