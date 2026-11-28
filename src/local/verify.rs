@@ -8,6 +8,7 @@ use crate::core::output::resolve_output_path;
 use crate::local::certificate::{self, Certificate, Provenance, Verification};
 use crate::local::continuation::generate;
 use crate::local::kv_io;
+use crate::local::markers;
 use crate::local::prefill::prefill;
 use crate::local::tokenize::{encode, encode_for_cache};
 use crate::models::engine::{load_model, resolve_revision};
@@ -77,7 +78,8 @@ pub fn run(args: VerifyArgs) -> Result<()> {
         license: None,
         transform_chain: vec!["verify".to_string()],
         // verify stores both the context text and its token IDs in the sidecar.
-        prompt_stored: certificate::prompt_state(true, true, None).0,
+        prompt_stored: markers::from_options(Some(context.as_str()), Some(&ctx_tokens), None)
+            .prompt_stored,
         scrubbed: false,
     });
     bundle.model.set_kv_cache(cache)?;

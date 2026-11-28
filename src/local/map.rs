@@ -8,6 +8,7 @@ use crate::local::certificate::{
     self, Certificate, Provenance, RopeCertificate, write_certificate,
 };
 use crate::local::kv_io::{self, KVArtifact};
+use crate::local::markers;
 use crate::models::engine;
 use crate::models::mapper::{MapperRegistry, SameFamilyRoPEMapper};
 use crate::models::rope::{RopeConfig, RopeScaling};
@@ -136,7 +137,7 @@ fn mapped_certificate(
         transform_chain: vec![format!("map:{source_id}->{target_id}")],
         // Mapped artifacts carry source token IDs for prefix lookups but no
         // prompt text, so the marker follows the tokens actually stored.
-        prompt_stored: certificate::prompt_state(false, !tokens.is_empty(), None).0,
+        prompt_stored: markers::from_options(None, Some(tokens), None).prompt_stored,
         scrubbed: false,
     });
     // No logits or continuations were measured by this transform, so no
@@ -317,7 +318,7 @@ mod tests {
             "mapped artifacts carry source token IDs"
         );
 
-        let no_tokens = mapped_certificate(
+        let empty_tokens = mapped_certificate(
             &sample_cache(),
             "source-model",
             "target-model",
@@ -325,7 +326,10 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert!(!no_tokens.provenance.as_ref().unwrap().prompt_stored);
+        assert!(
+            empty_tokens.provenance.as_ref().unwrap().prompt_stored,
+            "an empty token vector is still stored prompt data; presence wins"
+        );
     }
 
     #[test]
