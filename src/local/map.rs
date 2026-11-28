@@ -347,6 +347,7 @@ mod tests {
 
     fn source_artifact(dtype: &str, quantized: bool) -> KVArtifact {
         KVArtifact {
+            prefix_hashes: None,
             model_name: "source-model".to_string(),
             num_layers: 2,
             num_tokens: 3,
