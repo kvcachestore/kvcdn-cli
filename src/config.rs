@@ -10,6 +10,7 @@ const DEFAULT_ORG: &str = "default";
 const DEFAULT_PROJECT: &str = "default";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct Config {
     #[serde(default = "default_api_url")]
     pub api_url: String,

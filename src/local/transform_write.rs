@@ -20,6 +20,8 @@ pub(crate) type QuantizedLayers = [(Tensor, Tensor, Tensor, Tensor)];
 pub(crate) enum Tensors<'a> {
     Raw(&'a KVCache),
     Quantized(&'a QuantizedLayers),
+    /// PRO-KV quantized layers plus their per-layer mean offsets.
+    ProQuantized(&'a QuantizedLayers, &'a [(Tensor, Tensor)]),
     Encoded(&'a EncodedCache),
     CodecPayload(&'a [u8], usize),
 }
@@ -62,6 +64,7 @@ impl TensorWriter for FileTensorWriter<'_> {
         match self.tensors {
             Tensors::Raw(cache) => cache.len(),
             Tensors::Quantized(layers) => layers.len(),
+            Tensors::ProQuantized(layers, _) => layers.len(),
             Tensors::Encoded(encoded) => encoded.layers.len(),
             Tensors::CodecPayload(_, num_layers) => num_layers,
         }
@@ -71,6 +74,9 @@ impl TensorWriter for FileTensorWriter<'_> {
         match self.tensors {
             Tensors::Raw(cache) => kv_io::write_raw_tensors(cache, path),
             Tensors::Quantized(layers) => kv_io::write_quantized_tensors(layers, path),
+            Tensors::ProQuantized(layers, offsets) => {
+                kv_io::write_pro_quantized_tensors(layers, offsets, path)
+            }
             Tensors::Encoded(encoded) => kv_io::write_encoded_tensors(encoded, path),
             Tensors::CodecPayload(payload, _) => kv_io::write_codec_payload_tensors(payload, path),
         }

@@ -417,7 +417,7 @@ impl Gemma {
         self.cache.kvs.fill(None);
     }
 
-    pub(crate) fn get_kv_cache(&self) -> Result<KVCache> {
+    pub(crate) fn kv_cache(&self) -> Result<KVCache> {
         let mut out = Vec::with_capacity(self.cache.kvs.len());
         for (i, kv) in self.cache.kvs.iter().enumerate() {
             let (k, v) = kv.as_ref().ok_or_else(|| {
@@ -476,7 +476,7 @@ impl CausalLM for ModelForCausalLM {
     }
 
     fn get_kv_cache(&self) -> Result<KVCache> {
-        self.base.get_kv_cache()
+        self.base.kv_cache()
     }
 
     fn set_kv_cache(&mut self, cache: KVCache) -> Result<()> {

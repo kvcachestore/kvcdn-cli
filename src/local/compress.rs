@@ -19,6 +19,7 @@ use crate::local::zstd_codec;
 use crate::models::KVCache;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CodecChoice {
     Zstd,
     LoomKv,
@@ -87,9 +88,10 @@ pub fn compress_file_with_codec(
     choice: CodecChoice,
 ) -> Result<KVArtifact> {
     let (cache, source) = kv_io::load_kv(input, &Device::Cpu)?;
-    if source.quantized {
+    if source.quantized && matches!(choice, CodecChoice::LoomKv) {
         bail!(
-            "kvcdn compress does not support quantized artifacts; re-encode a raw artifact instead"
+            "kvcdn compress --codec loomkv-lite does not support quantized artifacts; \
+             re-encode a raw artifact instead or use --codec zstd"
         );
     }
     let dtype = cache
@@ -97,7 +99,7 @@ pub fn compress_file_with_codec(
         .context("cannot compress an empty KV cache")?
         .0
         .dtype();
-    if !matches!(dtype, DType::F16 | DType::BF16) {
+    if matches!(choice, CodecChoice::LoomKv) && !matches!(dtype, DType::F16 | DType::BF16) {
         bail!("lossless compression supports F16 and BF16 artifacts, got {dtype:?}");
     }
 
@@ -111,7 +113,7 @@ pub fn compress_file_with_codec(
                 bail!("zstd round-trip changed the artifact bytes");
             }
             let written = transform_write::write_transformed_files(
-                spec(&[input], output, &source),
+                spec(&[input], output, &source, source.quantized),
                 Tensors::CodecPayload(&payload, cache.len()),
             )?;
             (written, codec)
@@ -121,14 +123,14 @@ pub fn compress_file_with_codec(
             let decoded = lossless::decode_cache(&encoded, &codec)?;
             ensure_bit_exact(&cache, &decoded, dtype)?;
             let written = transform_write::write_transformed_files(
-                spec(&[input], output, &source),
+                spec(&[input], output, &source, false),
                 Tensors::Encoded(&encoded),
             )?;
             (written, codec)
         }
     };
 
-    let mut certificate = reusable_certificate(&source, &cache)?;
+    let mut certificate = reusable_certificate(&source, &cache, source.quantized)?;
     certificate.storage_codec = Some(codec.clone());
     let (prompt_stored, scrubbed) = markers::from_artifact(&written, Some(&certificate)).wire();
     let provenance = certificate.provenance.get_or_insert_with(|| Provenance {
@@ -148,14 +150,19 @@ pub fn compress_file_with_codec(
     kv_io::read_meta(output)?.context("compressed artifact has no sidecar after writing")
 }
 
-fn spec<'a>(inputs: &'a [&'a Path], output: &'a Path, source: &'a KVArtifact) -> TransformSpec<'a> {
+fn spec<'a>(
+    inputs: &'a [&'a Path],
+    output: &'a Path,
+    source: &'a KVArtifact,
+    quantized: bool,
+) -> TransformSpec<'a> {
     TransformSpec {
         output,
         inputs,
         model_name: &source.model_name,
         dtype: &source.dtype,
         storage_dtype: source.storage_dtype.as_deref(),
-        quantized: false,
+        quantized,
         num_tokens: source.num_tokens,
         prompt: source.prompt.clone(),
         tokens: source.tokens.clone(),
@@ -164,13 +171,17 @@ fn spec<'a>(inputs: &'a [&'a Path], output: &'a Path, source: &'a KVArtifact) ->
     }
 }
 
-fn reusable_certificate(source: &KVArtifact, cache: &KVCache) -> Result<Certificate> {
+fn reusable_certificate(
+    source: &KVArtifact,
+    cache: &KVCache,
+    quantized: bool,
+) -> Result<Certificate> {
     let existing = source.certificate.clone();
     if let Some(cert) = existing {
         let matches = cert.model_name == source.model_name
             && cert.dtype == source.dtype
             && cert.storage_dtype == source.storage_dtype
-            && !cert.quantized
+            && cert.quantized == quantized
             && cert.storage_codec.is_none()
             && cert.kv_layout.num_layers == cache.len();
         if matches {
@@ -182,7 +193,7 @@ fn reusable_certificate(source: &KVArtifact, cache: &KVCache) -> Result<Certific
         &source.model_name,
         &source.dtype,
         source.storage_dtype.as_deref(),
-        false,
+        quantized,
     )
 }
 

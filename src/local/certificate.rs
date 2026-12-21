@@ -25,6 +25,7 @@ pub(crate) fn ensure_output_is_not_certified(path: &Path) -> Result<()> {
 
 /// Versioned compatibility certificate stored in a KV artifact's JSON sidecar.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct Certificate {
     pub schema: u8,
     pub model_name: String,
@@ -56,6 +57,7 @@ pub struct KvLayout {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct RopeCertificate {
     pub head_dim: usize,
     pub rope_theta: f32,
@@ -64,6 +66,7 @@ pub struct RopeCertificate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct Verification {
     pub method: String,
     pub passed: bool,
@@ -86,6 +89,7 @@ impl Verification {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct Provenance {
     #[serde(default)]
     pub source: Option<String>,

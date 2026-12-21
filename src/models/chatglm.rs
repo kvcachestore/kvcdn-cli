@@ -552,13 +552,13 @@ impl Model {
         self.encoder.clear_kv_cache();
     }
 
-    fn get_kv_cache(&self) -> Result<KVCache> {
+    fn kv_cache(&self) -> Result<KVCache> {
         self.encoder
             .layers
             .iter()
             .map(|l| {
                 l.self_attention.get_kv_cache().ok_or_else(|| {
-                    candle_core::Error::Msg("get_kv_cache called before any forward pass".into())
+                    candle_core::Error::Msg("kv_cache called before any forward pass".into())
                 })
             })
             .collect::<Result<Vec<_>>>()
@@ -619,8 +619,8 @@ impl ModelForCausalLM {
         self.base.clear_kv_cache();
     }
 
-    pub fn get_kv_cache(&self) -> Result<KVCache> {
-        self.base.get_kv_cache()
+    pub fn kv_cache(&self) -> Result<KVCache> {
+        self.base.kv_cache()
     }
 
     pub fn set_kv_cache(&mut self, cache: KVCache) -> Result<()> {
@@ -650,7 +650,7 @@ impl CausalLM for ModelForCausalLM {
     }
 
     fn get_kv_cache(&self) -> Result<KVCache> {
-        self.get_kv_cache()
+        self.kv_cache()
     }
 
     fn set_kv_cache(&mut self, cache: KVCache) -> Result<()> {

@@ -3,6 +3,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct TelemetryEvent {
     pub command: String,
     pub version: String,
@@ -12,7 +13,27 @@ pub struct TelemetryEvent {
     pub error_kind: Option<String>,
 }
 
+impl TelemetryEvent {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        command: impl Into<String>,
+        version: impl Into<String>,
+        duration_ms: u64,
+        success: bool,
+        error_kind: Option<String>,
+    ) -> Self {
+        Self {
+            command: command.into(),
+            version: version.into(),
+            duration_ms,
+            success,
+            error_kind,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ErrorKind {
     Auth,
     Network,

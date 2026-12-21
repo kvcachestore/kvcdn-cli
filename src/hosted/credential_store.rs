@@ -5,6 +5,7 @@ use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Credentials {
     ApiKey(String),
     Oidc(Tokens),

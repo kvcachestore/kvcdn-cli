@@ -15,7 +15,7 @@ pub fn run(args: crate::cli::QuotaArgs) -> Result<()> {
 
     cfg.require_hosted()?;
     let mut client = ApiClient::new(cfg)?;
-    let quota = client.get_quota().context("failed to fetch quota")?;
+    let quota = client.quota().context("failed to fetch quota")?;
 
     match args.format.as_str() {
         "json" => {

@@ -37,6 +37,7 @@ pub type KVCache = Vec<(Tensor, Tensor)>;
 /// Generic model-configuration subset used by the CLI (benchmarking, sizing,
 /// metadata). Each adapter maps its architecture-specific config to this.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ModelConfig {
     pub vocab_size: usize,
     pub hidden_size: usize,

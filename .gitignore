@@ -43,3 +43,4 @@ backend/dist/
 .venv-r2/
 .tools/
 
+.desloppify/

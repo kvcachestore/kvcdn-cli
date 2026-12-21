@@ -23,6 +23,7 @@ pub const FINDING_SIDECAR_TOKEN_IDS: &str = "sidecar_token_ids";
 pub const FINDING_UNSCRUBBED_MARKER: &str = "unscrubbed_prompt_marker";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Finding {
     pub code: String,
     pub severity: String,

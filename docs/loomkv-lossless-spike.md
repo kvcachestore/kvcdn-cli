@@ -55,7 +55,7 @@ The full `kvcdn benchmark --artifact` run on the raw artifact completed and is p
 - Unsupported F32 rejection.
 - `compress` CLI default codec is zstd and requires `--experimental`.
 
-Quant U8 artifacts are not compressed: `compress_file` rejects `quantized=true` artifacts, and the `kvcdn quant` path is unchanged.
+Quant U8 artifacts are compressed by `--codec zstd` (the whole-artifact payload path), which preserves the `quantized=true` sidecar flag so dequantization is unchanged. `--codec loomkv-lite` still rejects quantized artifacts: re-encode a raw artifact instead.
 
 ## Reproduce
 

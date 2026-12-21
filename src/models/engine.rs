@@ -21,6 +21,7 @@ pub fn resolve_revision(flag: Option<&str>) -> String {
         .unwrap_or_else(|| DEFAULT_REVISION.to_string())
 }
 
+#[non_exhaustive]
 pub struct ModelBundle {
     pub tokenizer: Tokenizer,
     pub model: Box<dyn CausalLM>,
@@ -126,7 +127,7 @@ pub fn load_model_on(
     })
 }
 
-pub fn parse_device(s: &str) -> anyhow::Result<Device> {
+pub(crate) fn parse_device(s: &str) -> anyhow::Result<Device> {
     match s.to_lowercase().as_str() {
         "cpu" => Ok(Device::Cpu),
         "cuda" | "gpu" => Ok(Device::new_cuda(0)?),
@@ -141,6 +142,31 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Process-local env override that restores the prior value on drop.
+    /// Serialized with `ENV_LOCK` by callers.
+    struct EnvOverride {
+        key: &'static str,
+        saved: Option<String>,
+    }
+
+    impl EnvOverride {
+        fn set(key: &'static str, value: &std::path::Path) -> Self {
+            let saved = std::env::var(key).ok();
+            // SAFETY: caller holds ENV_LOCK while this is live.
+            unsafe { std::env::set_var(key, value) };
+            Self { key, saved }
+        }
+    }
+
+    impl Drop for EnvOverride {
+        fn drop(&mut self) {
+            match &self.saved {
+                Some(value) => unsafe { std::env::set_var(self.key, value) },
+                None => unsafe { std::env::remove_var(self.key) },
+            }
+        }
+    }
 
     #[test]
     fn load_tokenizer_uses_only_tokenizer_json_from_the_hub_cache() {
@@ -161,14 +187,8 @@ mod tests {
         )
         .unwrap();
 
-        let saved = std::env::var("HF_HUB_CACHE").ok();
-        // SAFETY: tests hold ENV_LOCK while mutating the environment.
-        unsafe { std::env::set_var("HF_HUB_CACHE", dir.path()) };
+        let _env = EnvOverride::set("HF_HUB_CACHE", dir.path());
         let loaded = load_tokenizer("test/tokenizer-only", "rev");
-        match saved {
-            Some(value) => unsafe { std::env::set_var("HF_HUB_CACHE", value) },
-            None => unsafe { std::env::remove_var("HF_HUB_CACHE") },
-        }
 
         let tokenizer = loaded.expect("tokenizer should load without weights or config");
         assert!(!tokenizer.encode("aaa", true).unwrap().get_ids().is_empty());

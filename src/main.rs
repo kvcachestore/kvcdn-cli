@@ -4,6 +4,7 @@ use kvcdn::cli::{
     AdminArgs, ApiKeyArgs, ApplyArgs, AuditArgs, BenchmarkArgs, CompressArgs, DeleteArgs,
     DeltaArgs, DiagArgs, DownloadArgs, InferArgs, ListArgs, LoginArgs, LogoutArgs, MapArgs,
     PlotArgs, QuantArgs, QuotaArgs, ScrubArgs, SearchArgs, UploadArgs, VerifyArgs, WhoamiArgs,
+    WindowArgs,
 };
 use kvcdn::cli::{AdminCommand, ApiKeyCommand};
 use kvcdn::telemetry::{self, TelemetryEvent};
@@ -30,6 +31,8 @@ enum Cli {
     Quant(QuantArgs),
     /// Experimental: losslessly compress a raw KV artifact.
     Compress(CompressArgs),
+    /// StreamingLLM-style windowed variant: keep sinks plus a rolling tail.
+    Window(WindowArgs),
     /// Experimental: map a KV artifact into a same-family target model.
     Map(MapArgs),
     /// Create a delta between two caches with identical layouts and token counts (not blending or reordering).
@@ -74,6 +77,7 @@ fn command_name(cli: &Cli) -> &'static str {
         Cli::Plot(_) => "plot",
         Cli::Quant(_) => "quant",
         Cli::Compress(_) => "compress",
+        Cli::Window(_) => "window",
         Cli::Map(_) => "map",
         Cli::Delta(_) => "delta",
         Cli::Apply(_) => "apply",
@@ -107,6 +111,7 @@ fn run_command(cli: Cli) -> Result<()> {
         ),
         Cli::Quant(args) => local::quant::run(args),
         Cli::Compress(args) => local::compress::run(args),
+        Cli::Window(args) => local::window::run(args),
         Cli::Map(args) => local::map::run(args),
         Cli::Delta(args) => local::delta::run(&args.base, &args.target, &args.out),
         Cli::Apply(args) => local::delta::apply(&args.base, &args.delta, &args.out),
@@ -163,16 +168,16 @@ fn main() -> Result<()> {
     let api_url = env::var("KVCDN_API_URL").unwrap_or_default();
     let telemetry_enabled = env::var("KVCDN_TELEMETRY").unwrap_or_else(|_| "1".to_string()) != "0";
     if telemetry_enabled && !api_url.is_empty() {
-        let event = TelemetryEvent {
-            command: name.to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            duration_ms: telemetry::duration_ms(start),
-            success: result.is_ok(),
-            error_kind: result
+        let event = TelemetryEvent::new(
+            name,
+            env!("CARGO_PKG_VERSION"),
+            telemetry::duration_ms(start),
+            result.is_ok(),
+            result
                 .as_ref()
                 .err()
                 .map(|e| telemetry::categorize_error(e).as_str().to_string()),
-        };
+        );
         if let Some(rx) = telemetry::submit(event, api_url) {
             let _ = rx.recv_timeout(Duration::from_millis(150));
         }

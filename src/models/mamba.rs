@@ -321,7 +321,7 @@ impl Model {
         self.state = None;
     }
 
-    fn get_kv_cache(&self) -> Result<KVCache> {
+    fn kv_cache(&self) -> Result<KVCache> {
         let state = self
             .state
             .as_ref()
@@ -415,8 +415,8 @@ impl ModelForCausalLM {
         self.base.clear_kv_cache();
     }
 
-    pub fn get_kv_cache(&self) -> Result<KVCache> {
-        self.base.get_kv_cache()
+    pub fn kv_cache(&self) -> Result<KVCache> {
+        self.base.kv_cache()
     }
 
     pub fn set_kv_cache(&mut self, cache: KVCache) -> Result<()> {
@@ -446,7 +446,7 @@ impl CausalLM for ModelForCausalLM {
     }
 
     fn get_kv_cache(&self) -> Result<KVCache> {
-        self.get_kv_cache()
+        self.kv_cache()
     }
 
     fn set_kv_cache(&mut self, cache: KVCache) -> Result<()> {

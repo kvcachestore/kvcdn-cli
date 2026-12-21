@@ -51,3 +51,7 @@ npm run dev       # tsx src/index.ts
 - The CLI's hosted artifact commands target the flat production routes (`/api/v1/artifacts`, `/upload-url`, `/{id}/confirm-upload`, `/{id}/download-url`, `DELETE /{id}`); org/project scoping comes from the API key or login session, not URL segments. `--org`/`--project` flags are accepted for backwards compatibility but do not affect routing. The bundled `backend/` serves both the legacy nested shape (`/api/v1/orgs/:org/projects/:project/artifacts...`) and the flat shape; flat uploads are stored under the `default`/`default` org/project namespace per customer.
 - Model downloads go to the Hugging Face cache resolved as `HF_HUB_CACHE` → `$HF_HOME/hub` → `~/.cache/huggingface/hub` (`src/models/engine.rs` `hf_api()`).
 - When adding or updating a model adapter, run `scripts/validate-adapters.sh` to prove token-exact verify and quantized verify against the tracked reference checkpoints (currently Qwen2-0.5B and Phi-3-mini-4k-instruct). Add new architectures to the `KVCDN_VALIDATE_MODELS` list in the script once they pass.
+
+## CI policy
+
+Never use GitHub Actions in this project. Do not create or commit `.github/workflows/` files, ever. If automation is needed, run it locally.

@@ -2,6 +2,8 @@
 
 Releasable command-line tool for KV-cache generation, verification, quantization, and hosted sharing for LLMs.
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and dispatch contract.
+
 ## Why this project exists
 
 Large language models spend most of their inference time on the *prefill* phase: processing every token of a long document before generating the first new token. In retrieval-augmented generation, chat, and agent workflows, the same long context is reused across many queries. Re-computing its KV cache for every request wastes GPU time, increases latency, and raises cost.
@@ -41,7 +43,9 @@ No authentication is required for local generation, verification, quantization, 
 - `kvcdn diag` — logits-level diagnostic comparing scratch vs. KV-cache paths.
 - `kvcdn benchmark` — measure prefill vs. continuation speedup.
 - `kvcdn plot` — summarize benchmark results.
-- `kvcdn quant` — quantize a KV artifact and optionally run token-exact verification.
+- `kvcdn quant` — quantize a KV artifact and optionally run token-exact verification. `--pro-kv` subtracts each layer's mean offset before quantizing (PRO-KV) so the int8 range covers the actual spread; the artifact stores the offsets and any reader dequantizes them exactly.
+- `kvcdn compress` — experimental lossless artifact compression: `--codec zstd` (works on raw and quantized artifacts) or `--codec loomkv-lite` (F16/BF16 exponent codec with zstd-coded escape streams).
+- `kvcdn window` — StreamingLLM-style windowed variant: keep `--sinks` leading tokens plus a `--tail` rolling window, evict the middle.
 - `kvcdn search` — find saved KV artifacts by longest token-prefix match.
 - `kvcdn login` — authenticate with the hosted service via OIDC.
 - `kvcdn logout` — remove stored OIDC tokens and API key.

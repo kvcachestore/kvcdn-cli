@@ -10,7 +10,6 @@ use crate::core::output::{ensure_kv_extension, resolve_output_path};
 use crate::local::certificate::{self, Certificate, Provenance, Verification};
 use crate::local::continuation::generate;
 use crate::local::kv_io;
-use crate::local::kv_quant::quantize_kv;
 use crate::local::markers;
 use crate::local::prefill::prefill;
 use crate::local::tokenize::{context_of_length, encode, encode_for_cache};
@@ -27,7 +26,7 @@ fn quant_certificate(
 ) -> Result<Certificate> {
     let mut cert = Certificate::from_layers(
         cache,
-        &args.model,
+        &args.model_selection.model,
         &art.dtype,
         art.storage_dtype.as_deref(),
         art.quantized,
@@ -65,6 +64,7 @@ fn write_quant_certificate(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct QuantEvent {
     pub input_path: String,
     pub output_path: String,
@@ -93,6 +93,7 @@ pub fn write_quant_event(output_path: &Path, event: &QuantEvent) -> Result<PathB
 }
 
 #[allow(dead_code)]
+#[non_exhaustive]
 pub struct QuantPipelineResult {
     pub input_path: PathBuf,
     pub output_path: PathBuf,
@@ -118,14 +119,14 @@ pub fn run_quant_pipeline_with_meta(
     prompt: Option<String>,
     tokens: Option<Vec<u32>>,
 ) -> Result<QuantPipelineResult> {
-    let input_path = resolve_output_path("quant", &args.model, &args.input, "kv")?;
+    let input_path = resolve_output_path("quant", &args.model_selection.model, &args.input, "kv")?;
     if let Some(parent) = input_path.parent() {
         fs::create_dir_all(parent)?;
     }
     let orig_art = kv_io::save_kv_with_meta(
         cache,
         &input_path,
-        &args.model,
+        &args.model_selection.model,
         prompt.clone(),
         tokens.clone(),
     )?;
@@ -137,24 +138,34 @@ pub fn run_quant_pipeline_with_meta(
                 .file_stem()
                 .map(|s| s.to_os_string())
                 .unwrap_or_else(|| input_path.as_os_str().to_owned());
-            input_path.with_file_name(format!("{}.q8.kv", base.to_string_lossy()))
+            let suffix = if args.pro_kv { ".q8pro.kv" } else { ".q8.kv" };
+            input_path.with_file_name(format!("{}{suffix}", base.to_string_lossy()))
         }
     };
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let quantized = quantize_kv(cache)?;
+    let (quantized, pro_offsets) = if args.pro_kv {
+        let (layers, offsets) = crate::local::kv_quant::quantize_kv_pro(cache)?;
+        (layers, Some(offsets))
+    } else {
+        (crate::local::kv_quant::quantize_kv(cache)?, None)
+    };
     let dtype = target_dtype.to_string();
     let storage_dtype = format!("{:?}", quantized[0].1.dtype());
     let num_tokens = quantized[0].1.dim(2)?;
     // Quantized tensors are transformed tensors: the safe write operation
     // drops any earlier claim before bytes land and writes derived values once.
+    let tensors = match &pro_offsets {
+        Some(offsets) => crate::local::transform_write::Tensors::ProQuantized(&quantized, offsets),
+        None => crate::local::transform_write::Tensors::Quantized(&quantized),
+    };
     let q_art = crate::local::transform_write::write_transformed_files(
         crate::local::transform_write::TransformSpec {
             output: &output_path,
             inputs: &[&input_path],
-            model_name: &args.model,
+            model_name: &args.model_selection.model,
             dtype: &dtype,
             storage_dtype: Some(&storage_dtype),
             quantized: true,
@@ -164,19 +175,23 @@ pub fn run_quant_pipeline_with_meta(
             artifact_kind: kv_io::default_artifact_kind(),
             base_digest: None,
         },
-        crate::local::transform_write::Tensors::Quantized(&quantized),
+        tensors,
     )?;
 
     let dequant_dtype = match target_dtype {
         kv_io::QuantDtype::Int8 => DType::F16,
         kv_io::QuantDtype::Float(dt) => dt,
     };
-    let max_quant_error = crate::local::kv_quant::max_quant_error(cache, dequant_dtype)?;
+    let max_quant_error = if args.pro_kv {
+        crate::local::kv_quant::max_quant_error_pro(cache, dequant_dtype)?
+    } else {
+        crate::local::kv_quant::max_quant_error(cache, dequant_dtype)?
+    };
 
     let event = QuantEvent {
         input_path: input_path.to_string_lossy().to_string(),
         output_path: output_path.to_string_lossy().to_string(),
-        model: args.model.clone(),
+        model: args.model_selection.model.clone(),
         target_dtype: q_art.dtype.clone(),
         storage_dtype: q_art.storage_dtype.clone().unwrap_or_default(),
         num_tokens: q_art.num_tokens,
@@ -208,7 +223,7 @@ fn prepare_dequantized_cache(q_cache: KVCache, _target_dtype: DType) -> Result<K
 }
 
 pub fn run(args: QuantArgs) -> Result<()> {
-    let revision = resolve_revision(args.revision.as_deref());
+    let revision = resolve_revision(args.model_selection.revision.as_deref());
     let target_dtype = kv_io::parse_quant_dtype(&args.target_dtype)?;
 
     // Load the model at the target float dtype when possible; int8 targets keep F16 working dtype.
@@ -217,22 +232,28 @@ pub fn run(args: QuantArgs) -> Result<()> {
         kv_io::QuantDtype::Float(dt) => dt,
     };
     let mut bundle = if let Some(device) = args.device.clone() {
-        load_model_on(&args.model, &revision, model_dtype, device.clone()).or_else(|e| {
+        load_model_on(
+            &args.model_selection.model,
+            &revision,
+            model_dtype,
+            device.clone(),
+        )
+        .or_else(|e| {
             eprintln!(
                 "warning: failed to load model at {model_dtype:?} ({e}); falling back to F16"
             );
-            load_model_on(&args.model, &revision, DType::F16, device)
+            load_model_on(&args.model_selection.model, &revision, DType::F16, device)
         })?
     } else {
-        load_model(&args.model, &revision, model_dtype).or_else(|e| {
+        load_model(&args.model_selection.model, &revision, model_dtype).or_else(|e| {
             eprintln!(
                 "warning: failed to load model at {model_dtype:?} ({e}); falling back to F16"
             );
-            load_model(&args.model, &revision, DType::F16)
+            load_model(&args.model_selection.model, &revision, DType::F16)
         })?
     };
 
-    let (ctx_tokens, prompt) = if let Some(path) = &args.context_file {
+    let (ctx_tokens, prompt) = if let Some(path) = &args.context_source.context_file {
         let text =
             fs::read_to_string(path).with_context(|| format!("reading context file {path:?}"))?;
         // Cache-side encoding must match hosted prefix search exactly.
@@ -243,10 +264,13 @@ pub fn run(args: QuantArgs) -> Result<()> {
             None,
         )
     };
-    let question = &args.question;
+    let question = &args.context_source.question;
     let q_tokens = encode(&bundle.tokenizer, question, false)?;
 
-    println!("device={:?}  model={}", bundle.device, args.model);
+    println!(
+        "device={:?}  model={}",
+        bundle.device, args.model_selection.model
+    );
 
     // Prefill context and run the model-free quantization pipeline.
     bundle.model.clear_kv_cache();
@@ -366,7 +390,7 @@ pub fn run(args: QuantArgs) -> Result<()> {
     let event = QuantEvent {
         input_path: input_path.to_string_lossy().to_string(),
         output_path: output_path.to_string_lossy().to_string(),
-        model: args.model.clone(),
+        model: args.model_selection.model.clone(),
         target_dtype: q_art.dtype.clone(),
         storage_dtype: q_art.storage_dtype.clone().unwrap_or_default(),
         num_tokens: q_art.num_tokens,
@@ -474,15 +498,20 @@ mod tests {
 
     fn make_quant_args(input: Option<&str>, output: Option<&str>, target_dtype: &str) -> QuantArgs {
         QuantArgs {
-            model: "test-model".to_string(),
-            revision: None,
+            model_selection: crate::cli::ModelSelection {
+                model: "test-model".to_string(),
+                revision: None,
+            },
             input: input.map(|s| s.to_string()),
             output: output.map(|s| s.to_string()),
             context_tokens: 8,
             n: 4,
             verify: false,
-            context_file: None,
-            question: "\n\nQ: Summarize the key claim in one sentence.\nA:".to_string(),
+            pro_kv: false,
+            context_source: crate::cli::ContextSource {
+                context_file: None,
+                question: "\n\nQ: Summarize the key claim in one sentence.\nA:".to_string(),
+            },
             target_dtype: target_dtype.to_string(),
             device: None,
         }
@@ -602,6 +631,48 @@ mod tests {
         assert_eq!(result.q_art.dtype, "I8");
         assert_eq!(result.q_art.storage_dtype.as_deref(), Some("U8"));
         assert_eq!(result.event.target_dtype, "I8");
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_pro_kv_writes_offsets_and_round_trips() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("artifact.kv");
+        let output = dir.path().join("quantized.kv");
+        let cache = make_cache(2, 8, DType::F16);
+        let mut args = make_quant_args(
+            Some(input.to_str().unwrap()),
+            Some(output.to_str().unwrap()),
+            "F16",
+        );
+        args.pro_kv = true;
+        let result = run_quant_pipeline(&cache, &args, kv_io::QuantDtype::Float(DType::F16))?;
+
+        // The artifact must carry the offset tensors that make it self-describing.
+        let data = candle_core::safetensors::load(&result.output_path, &candle_core::Device::Cpu)?;
+        assert!(
+            data.contains_key("k_0_o"),
+            "PRO-KV artifact missing k offset"
+        );
+        assert!(
+            data.contains_key("v_0_o"),
+            "PRO-KV artifact missing v offset"
+        );
+
+        // Loading it back must dequantize with offsets added, matching the
+        // in-memory PRO-KV dequantization within F16 rounding.
+        let (loaded, artifact) = kv_io::load_kv(&result.output_path, &candle_core::Device::Cpu)?;
+        assert!(artifact.quantized);
+        let (layers, offsets) = crate::local::kv_quant::quantize_kv_pro(&cache)?;
+        let reference = crate::local::kv_quant::dequantize_kv_pro(&layers, &offsets, DType::F16)?;
+        for (loaded_layer, reference_layer) in loaded.iter().zip(reference.iter()) {
+            let err = (loaded_layer.0.to_dtype(DType::F32)?
+                - reference_layer.0.to_dtype(DType::F32)?)?
+            .abs()?
+            .max_all()?
+            .to_scalar::<f32>()?;
+            assert!(err < 1e-3, "loaded PRO-KV layer diverged: {err}");
+        }
         Ok(())
     }
 

@@ -302,7 +302,7 @@ fn time_artifact_load(
 }
 
 pub fn run(args: BenchmarkArgs) -> Result<()> {
-    let revision = resolve_revision(args.revision.as_deref());
+    let revision = resolve_revision(args.model_selection.revision.as_deref());
     let reps = args.reps.max(1);
     let artifact_mode = args.artifact.is_some();
 
@@ -310,7 +310,7 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
     // so bad paths and incompatible metadata fail without that cost.
     let artifact_input = if let Some(path) = &args.artifact {
         // Defensive runtime check; Clap also rejects these combinations at parse time.
-        if args.lengths.is_some() || args.context_file.is_some() {
+        if args.lengths.is_some() || args.context_source.context_file.is_some() {
             anyhow::bail!("--artifact cannot be combined with --lengths or --context-file");
         }
         let artifact_meta = kv_io::read_kv_metadata(path)?;
@@ -321,16 +321,16 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
                 artifact_meta.artifact_kind
             );
         }
-        let context_source = validate_artifact(&artifact_meta, &args.model)?;
+        let context_source = validate_artifact(&artifact_meta, &args.model_selection.model)?;
         Some((path, artifact_meta, context_source))
     } else {
         None
     };
 
     let mut bundle = if let Some(device) = args.device {
-        load_model_on(&args.model, &revision, MODEL_DTYPE, device)?
+        load_model_on(&args.model_selection.model, &revision, MODEL_DTYPE, device)?
     } else {
-        load_model(&args.model, &revision, MODEL_DTYPE)?
+        load_model(&args.model_selection.model, &revision, MODEL_DTYPE)?
     };
 
     let cfg = bundle.model.config().clone();
@@ -404,7 +404,7 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
             context_source: Some(context_source),
         });
     } else {
-        let context_text = if let Some(path) = &args.context_file {
+        let context_text = if let Some(path) = &args.context_source.context_file {
             Some(
                 fs::read_to_string(path)
                     .with_context(|| format!("reading context file {path:?}"))?,
@@ -447,7 +447,12 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
         }
     }
 
-    let output_path = resolve_output_path("benchmark", &args.model, &args.output, "csv")?;
+    let output_path = resolve_output_path(
+        "benchmark",
+        &args.model_selection.model,
+        &args.output,
+        "csv",
+    )?;
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -462,7 +467,10 @@ pub fn run(args: BenchmarkArgs) -> Result<()> {
     })
     .with_context(|| format!("writing {}", output_path.display()))?;
 
-    println!("device={:?}  model={}", bundle.device, args.model);
+    println!(
+        "device={:?}  model={}",
+        bundle.device, args.model_selection.model
+    );
     println!("benchmark CSV: {}", output_path.display());
     if artifact_mode {
         println!(

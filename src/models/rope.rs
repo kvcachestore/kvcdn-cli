@@ -3,6 +3,7 @@ use std::f32::consts::PI;
 use candle_core::{DType, Device, Result, Tensor};
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[non_exhaustive]
 pub struct RopeScaling {
     pub factor: f32,
     #[serde(default = "default_low_freq_factor")]
@@ -23,6 +24,7 @@ fn default_high_freq_factor() -> f32 {
 /// Minimal rope configuration needed to strip or re-apply position encoding
 /// independently of any particular model implementation.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct RopeConfig {
     pub head_dim: usize,
     pub rope_theta: f32,

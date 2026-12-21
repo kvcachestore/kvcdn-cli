@@ -1,5 +1,39 @@
 use clap::Parser;
 
+/// Default Hugging Face model used by the prefill-and-continuation commands.
+const DEFAULT_MODEL: &str = "Qwen/Qwen3-0.6B";
+/// Default prompt appended to prefilled context to trigger continuation generation.
+const DEFAULT_QUESTION: &str = "\n\nQ: Summarize the key claim in one sentence.\nA:";
+
+/// Shared model-selection cluster: `--model` + `--revision`.
+///
+/// Flattened into args that prefill/continue a saved or fresh model, so the
+/// flag name, help text, and defaults stay consistent everywhere.
+#[derive(clap::Args, Debug, Clone)]
+#[non_exhaustive]
+pub struct ModelSelection {
+    /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
+    #[arg(long, default_value = DEFAULT_MODEL)]
+    pub model: String,
+    /// Hugging Face model revision (commit/branch/tag). Falls back to HF_REVISION, then the pinned default.
+    #[arg(long)]
+    pub revision: Option<String>,
+}
+
+/// Shared context-source cluster: `--context-file` + `--question`.
+///
+/// Flattened into args that prefill a long context and append a question.
+#[derive(clap::Args, Debug, Clone)]
+#[non_exhaustive]
+pub struct ContextSource {
+    /// Path to a text file containing the long context to prefill.
+    #[arg(long)]
+    pub context_file: Option<String>,
+    /// Question appended to the context to trigger continuation generation.
+    #[arg(long, default_value = DEFAULT_QUESTION)]
+    pub question: String,
+}
+
 /// Internal command: load a KV artifact and run continuation generation.
 /// Not intended for direct user use; invoked by the backend inference endpoint.
 #[derive(Parser)]
@@ -26,62 +60,39 @@ pub struct InferArgs {
 
 /// Verify that loading a saved KV cache produces token-exact output.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct VerifyArgs {
-    /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
-    #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
-    pub model: String,
-    /// Hugging Face model revision (commit/branch/tag). Falls back to HF_REVISION, then the pinned default.
-    #[arg(long)]
-    pub revision: Option<String>,
+    #[command(flatten)]
+    pub model_selection: ModelSelection,
     /// Number of continuation tokens to generate and compare.
     #[arg(long, default_value_t = 32)]
     pub n: usize,
     /// Path to read or write the KV artifact. If omitted, a temporary file is used.
     #[arg(long)]
     pub kv_path: Option<String>,
-    /// Path to a text file containing the long context to prefill.
-    #[arg(long)]
-    pub context_file: Option<String>,
-    /// Question appended to the context to trigger continuation generation.
-    #[arg(
-        long,
-        default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:"
-    )]
-    pub question: String,
+    #[command(flatten)]
+    pub context_source: ContextSource,
 }
 
 /// Logits-level diagnostic comparing scratch-prefill vs. KV-cache continuation paths.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct DiagArgs {
-    /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
-    #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
-    pub model: String,
-    /// Hugging Face model revision (commit/branch/tag). Falls back to HF_REVISION, then the pinned default.
-    #[arg(long)]
-    pub revision: Option<String>,
+    #[command(flatten)]
+    pub model_selection: ModelSelection,
     /// Path to write the diagnostic report. Prints to stdout if omitted.
     #[arg(long)]
     pub output: Option<String>,
-    /// Path to a text file containing the long context to prefill.
-    #[arg(long)]
-    pub context_file: Option<String>,
-    /// Question appended to the context to trigger continuation generation.
-    #[arg(
-        long,
-        default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:"
-    )]
-    pub question: String,
+    #[command(flatten)]
+    pub context_source: ContextSource,
 }
 
 /// Measure full-prefill cost against resident-KV continuation speedup.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct BenchmarkArgs {
-    /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
-    #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
-    pub model: String,
-    /// Hugging Face model revision (commit/branch/tag). Falls back to HF_REVISION, then the pinned default.
-    #[arg(long)]
-    pub revision: Option<String>,
+    #[command(flatten)]
+    pub model_selection: ModelSelection,
     /// Comma-separated list of context lengths (tokens) to benchmark.
     #[arg(long, value_delimiter = ',')]
     pub lengths: Option<Vec<usize>>,
@@ -91,19 +102,12 @@ pub struct BenchmarkArgs {
     /// Number of repetitions per context length.
     #[arg(long, default_value_t = 5)]
     pub reps: usize,
-    /// Path to a text file containing the long context to prefill.
-    #[arg(long)]
-    pub context_file: Option<String>,
     /// Path to an unquantized .kv artifact to load and time end to end.
     /// The artifact length is used; --lengths and --context-file cannot be combined with this flag.
     #[arg(long, conflicts_with_all = ["lengths", "context_file"])]
     pub artifact: Option<String>,
-    /// Question appended to the context to trigger continuation generation.
-    #[arg(
-        long,
-        default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:"
-    )]
-    pub question: String,
+    #[command(flatten)]
+    pub context_source: ContextSource,
     /// Device to run on: cpu, cuda, or metal. Auto-selected when omitted.
     #[arg(long, value_parser = crate::models::engine::parse_device)]
     pub device: Option<candle_core::Device>,
@@ -111,6 +115,7 @@ pub struct BenchmarkArgs {
 
 /// Plot benchmark results from a CSV file.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct PlotArgs {
     /// Hugging Face model identifier used in the plot title and output filename.
     #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
@@ -128,6 +133,7 @@ pub struct PlotArgs {
 
 /// Experimental: losslessly encode a raw F16/BF16 KV artifact.
 #[derive(Parser, Debug)]
+#[non_exhaustive]
 pub struct CompressArgs {
     /// Path to the input KV artifact.
     #[arg(long)]
@@ -145,13 +151,10 @@ pub struct CompressArgs {
 
 /// Quantize a KV artifact and run optional token-exact verification.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct QuantArgs {
-    /// Hugging Face model identifier (e.g. Qwen/Qwen3-0.6B).
-    #[arg(long, default_value = "Qwen/Qwen3-0.6B")]
-    pub model: String,
-    /// Hugging Face model revision (commit/branch/tag). Falls back to HF_REVISION, then the pinned default.
-    #[arg(long)]
-    pub revision: Option<String>,
+    #[command(flatten)]
+    pub model_selection: ModelSelection,
     /// Path to the input KV artifact. If omitted, one is generated from the context.
     #[arg(long)]
     pub input: Option<String>,
@@ -167,15 +170,12 @@ pub struct QuantArgs {
     /// Also run token-exact verification after quantization.
     #[arg(long)]
     pub verify: bool,
-    /// Path to a text file containing the long context to prefill.
+    /// Subtract each layer's mean offset before quantizing (PRO-KV) so the
+    /// int8 range covers the actual spread instead of the shared offset.
     #[arg(long)]
-    pub context_file: Option<String>,
-    /// Question appended to the context to trigger continuation generation.
-    #[arg(
-        long,
-        default_value = "\n\nQ: Summarize the key claim in one sentence.\nA:"
-    )]
-    pub question: String,
+    pub pro_kv: bool,
+    #[command(flatten)]
+    pub context_source: ContextSource,
     /// Target dequantized dtype: F32, F16, BF16, FP8, or I8.
     #[arg(long, alias = "dtype", default_value = "F16")]
     pub target_dtype: String,
@@ -184,8 +184,29 @@ pub struct QuantArgs {
     pub device: Option<candle_core::Device>,
 }
 
+/// StreamingLLM-style windowed variant: keep attention sinks plus a rolling
+/// tail, evict the middle. Pure tensor selection; no retraining.
+#[derive(Parser)]
+#[non_exhaustive]
+pub struct WindowArgs {
+    /// Path to the input KV artifact (must be a raw, unquantized artifact).
+    #[arg(long)]
+    pub input: String,
+    /// Path to write the windowed KV artifact. If omitted, a sibling file
+    /// named `<input>.w<sinks>+<tail>.kv` is created.
+    #[arg(long)]
+    pub output: Option<String>,
+    /// Number of leading attention-sink tokens to keep.
+    #[arg(long, default_value_t = 4)]
+    pub sinks: usize,
+    /// Number of trailing tokens to keep.
+    #[arg(long, default_value_t = 1024)]
+    pub tail: usize,
+}
+
 /// Experimental: map a saved KV artifact into another same-family model.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct MapArgs {
     /// Path to the source KV artifact.
     #[arg(long)]
@@ -206,6 +227,7 @@ pub struct MapArgs {
 /// Requires an identical layout (num_layers, num_kv_heads, head_dim, dtype) and
 /// token count. This is not arbitrary cache blending or reordering.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct DeltaArgs {
     /// Path to the exact base KV artifact the delta is relative to.
     #[arg(long)]
@@ -223,6 +245,7 @@ pub struct DeltaArgs {
 /// Requires an identical layout (num_layers, num_kv_heads, head_dim, dtype) and
 /// token count. This is not arbitrary cache blending or reordering.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct ApplyArgs {
     /// Path to the exact base KV artifact the delta was derived from.
     #[arg(long)]
@@ -248,6 +271,7 @@ pub struct AuditArgs {
 /// Scrub removes sidecar text only; it does not remove information encoded in
 /// KV tensors. The source artifact is left unchanged.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct ScrubArgs {
     /// Path to the source KV artifact (left unchanged).
     #[arg(long)]
@@ -279,7 +303,7 @@ mod tests {
         let args = BenchmarkArgs::try_parse_from(["kvcdn", "--artifact", "context.kv"]).unwrap();
         assert_eq!(args.artifact.as_deref(), Some("context.kv"));
         assert_eq!(args.lengths, None);
-        assert_eq!(args.context_file, None);
+        assert_eq!(args.context_source.context_file, None);
     }
 
     #[test]
@@ -498,6 +522,7 @@ mod tests {
 /// flow prints a URL and a short user code; open the URL and enter the code
 /// to complete login.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct LoginArgs {
     /// Do not open a browser; print the URL or device-code instructions.
     #[arg(long)]
@@ -559,6 +584,7 @@ pub enum ApiKeyCommand {
 
 /// Upload a KV artifact to the hosted KVCDN endpoint.
 #[derive(Parser, Debug)]
+#[non_exhaustive]
 pub struct UploadArgs {
     /// Path to the KV artifact file produced by `kvcdn verify` or `kvcdn quant`.
     pub path: String,
@@ -602,6 +628,7 @@ pub struct UploadArgs {
 
 /// Delete a remote KV artifact from the hosted KVCDN endpoint.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct DeleteArgs {
     /// Artifact ID to delete.
     pub artifact_id: String,
@@ -630,6 +657,7 @@ pub struct DeleteArgs {
 
 /// List remote KV artifacts in a hosted KVCDN project.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct ListArgs {
     /// Project slug to list. Defaults to the configured default project.
     #[arg(long)]
@@ -659,6 +687,7 @@ pub struct ListArgs {
 
 /// Download a remote KV artifact from the hosted KVCDN endpoint.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct DownloadArgs {
     /// Artifact ID to download.
     pub artifact_id: String,
@@ -687,6 +716,7 @@ pub struct DownloadArgs {
 
 /// Show account quota amount and utilization.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct QuotaArgs {
     /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.
     #[arg(long)]
@@ -707,6 +737,7 @@ pub struct QuotaArgs {
 
 /// Show the current authenticated user and active org/project.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct WhoamiArgs {
     /// KVCDN API base URL. Falls back to KVCDN_API_URL, then config, then default.
     #[arg(long)]
@@ -730,6 +761,7 @@ pub struct WhoamiArgs {
 
 /// Search saved KV artifacts for the longest token-prefix match.
 #[derive(Parser)]
+#[non_exhaustive]
 pub struct SearchArgs {
     /// Search hosted artifacts instead of local `.kv` files.
     #[arg(long)]

@@ -11,6 +11,7 @@ use crate::models::{CausalLM, KVCache};
 
 /// Result of one validation phase.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PhaseResult {
     pub phase: &'static str,
     pub tokens: Vec<u32>,
@@ -19,6 +20,7 @@ pub struct PhaseResult {
 
 /// Overall validation report for a single adapter.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ValidationReport {
     pub model: String,
     pub passed: bool,

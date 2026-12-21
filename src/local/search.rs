@@ -11,6 +11,7 @@ use crate::local::tokenize::encode;
 use crate::models::engine::{load_model_on, resolve_revision};
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ScoredMatch {
     pub path: PathBuf,
     pub artifact: KVArtifact,

@@ -11,6 +11,7 @@ use url::Url;
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct OidcConfig {
     pub authorization_endpoint: String,
     pub token_endpoint: String,
@@ -44,6 +45,7 @@ pub fn discover(issuer_url: &str) -> Result<OidcConfig> {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct DeviceAuthorizationResponse {
     pub device_code: String,
     pub user_code: String,
@@ -176,6 +178,7 @@ pub fn poll_device_token(
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Pkce {
     pub verifier: String,
     pub challenge: String,

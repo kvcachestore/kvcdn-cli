@@ -19,4 +19,5 @@ pub mod search_tree;
 pub mod tokenize;
 pub(crate) mod transform_write;
 pub mod verify;
+pub mod window;
 pub mod zstd_codec;

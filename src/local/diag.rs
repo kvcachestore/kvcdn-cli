@@ -11,12 +11,12 @@ use crate::models::engine::{load_model, resolve_revision};
 
 pub fn run(args: DiagArgs) -> Result<()> {
     let mut bundle = load_model(
-        &args.model,
-        &resolve_revision(args.revision.as_deref()),
+        &args.model_selection.model,
+        &resolve_revision(args.model_selection.revision.as_deref()),
         DType::F16,
     )?;
 
-    let context = if let Some(path) = &args.context_file {
+    let context = if let Some(path) = &args.context_source.context_file {
         fs::read_to_string(path).with_context(|| format!("reading context file {path:?}"))?
     } else {
         ("Retrieval-augmented generation reuses documents across many ".to_string()
@@ -24,12 +24,15 @@ pub fn run(args: DiagArgs) -> Result<()> {
             + "compute. ")
             .repeat(20)
     };
-    let question = &args.question;
+    let question = &args.context_source.question;
 
     let ctx_tokens = encode(&bundle.tokenizer, &context, true)?;
     let q_tokens = encode(&bundle.tokenizer, question, false)?;
 
-    println!("device={:?}  model={}", bundle.device, args.model);
+    println!(
+        "device={:?}  model={}",
+        bundle.device, args.model_selection.model
+    );
 
     // Path A: full prefill.
     bundle.model.clear_kv_cache();
@@ -42,11 +45,11 @@ pub fn run(args: DiagArgs) -> Result<()> {
     let input = Tensor::new(ctx_tokens.as_slice(), &bundle.device)?.unsqueeze(0)?;
     let _ = bundle.model.forward(&input, 0)?;
     let cache = bundle.model.get_kv_cache()?;
-    let kv_path = resolve_output_path("diag", &args.model, &args.output, "kv")?;
+    let kv_path = resolve_output_path("diag", &args.model_selection.model, &args.output, "kv")?;
     if let Some(parent) = kv_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    kv_io::save_kv(&cache, &kv_path, &args.model)?;
+    kv_io::save_kv(&cache, &kv_path, &args.model_selection.model)?;
     println!("diag KV path: {}", kv_path.display());
 
     let (cache, _) = kv_io::load_kv(&kv_path, &bundle.device)?;

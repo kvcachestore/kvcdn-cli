@@ -8,6 +8,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct UploadMeta {
     pub name: String,
     pub size_bytes: u64,
@@ -45,6 +46,7 @@ pub struct UploadMeta {
 /// serde's duplicate-field error when both spellings are present.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(from = "ArtifactMetaWire")]
+#[non_exhaustive]
 pub struct ArtifactMeta {
     pub artifact_id: String,
     pub name: String,
@@ -133,6 +135,7 @@ struct SearchArtifactsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct QuotaLimits {
     pub organizations: u64,
     pub projects: u64,
@@ -141,6 +144,7 @@ pub struct QuotaLimits {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct QuotaUsage {
     pub organizations: u64,
     pub projects: u64,
@@ -149,6 +153,7 @@ pub struct QuotaUsage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct QuotaResponse {
     pub customer_id: String,
     pub quota: QuotaLimits,
@@ -156,12 +161,14 @@ pub struct QuotaResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct DownloadInitResponse {
     pub artifact_id: String,
     pub download_url: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct UploadInitResponse {
     pub artifact_id: String,
     /// The production API returns `url`; older backends returned `upload_url`.
@@ -404,7 +411,7 @@ impl ApiClient {
     }
 
     /// Verify the current API key and return the customer_id returned by the backend.
-    pub fn get_quota(&mut self) -> Result<QuotaResponse> {
+    pub fn quota(&mut self) -> Result<QuotaResponse> {
         let token = self.bearer_token()?;
         let url = quota_url(&self.cfg.api_url)?;
         let resp = self
@@ -731,7 +738,7 @@ mod tests {
 
         let credentials = StaticCredentialStore::api_key("kv_test_key_123".to_string());
         let mut client = ApiClient::new_testable(cfg, Box::new(credentials)).unwrap();
-        let resp = client.get_quota().unwrap();
+        let resp = client.quota().unwrap();
         assert_eq!(resp.customer_id, "cust-1");
         assert_eq!(resp.quota.organizations, 10);
         assert_eq!(resp.used.artifacts, 3);

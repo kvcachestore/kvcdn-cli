@@ -6,6 +6,7 @@ use candle_core::{DType, Device, Result, Tensor};
 /// `source.num_kv_heads == target.num_kv_heads` and
 /// `source.head_dim == target.head_dim`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CacheLayout {
     pub num_layers: usize,
     pub num_kv_heads: usize,
@@ -139,6 +140,7 @@ impl Cache {
 
 /// Marker for key vs value tensors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KV {
     K,
     V,

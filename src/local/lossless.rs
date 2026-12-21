@@ -17,7 +17,11 @@ use sha2::{Digest, Sha256};
 use crate::models::KVCache;
 
 pub const CODEC_NAME: &str = "loomkv-lite";
-pub const CODEC_VERSION: u8 = 1;
+/// v2 entropy-codes the escape stream with zstd (KVSeal-style); v1 stored
+/// escape bytes verbatim. Decoders accept both; encoders write v2.
+pub const CODEC_VERSION: u8 = 2;
+/// Escape-stream encoding used by v2 payloads.
+pub const ESCAPE_ZSTD: u8 = 1;
 
 const MAGIC: &[u8; 7] = b"LOOMKV1";
 const MODE_RAW: u8 = 0;
@@ -29,6 +33,7 @@ const FREQUENT_SYMBOLS: u8 = 7;
 const ESCAPE_SYMBOL: u8 = FREQUENT_SYMBOLS;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StorageCodec {
     pub name: String,
     pub version: u8,
@@ -38,7 +43,24 @@ pub struct StorageCodec {
     pub codebook_digest: String,
 }
 
+impl StorageCodec {
+    pub fn new(
+        name: impl Into<String>,
+        version: u8,
+        dtype: impl Into<String>,
+        codebook_digest: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            version,
+            dtype: dtype.into(),
+            codebook_digest: codebook_digest.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EncodedTensor {
     pub bytes: Vec<u8>,
     pub shape: Vec<usize>,
@@ -111,12 +133,7 @@ pub fn encode_cache(cache: &KVCache) -> Result<(EncodedCache, StorageCodec)> {
         layers.push((k, v));
     }
     let encoded = EncodedCache { layers };
-    let codec = StorageCodec {
-        name: CODEC_NAME.to_string(),
-        version: CODEC_VERSION,
-        dtype: dtype_name.to_string(),
-        codebook_digest: digest(&encoded),
-    };
+    let codec = StorageCodec::new(CODEC_NAME, CODEC_VERSION, dtype_name, digest(&encoded));
     Ok((encoded, codec))
 }
 
@@ -124,11 +141,10 @@ pub fn decode_cache(encoded: &EncodedCache, codec: &StorageCodec) -> Result<KVCa
     if codec.name != CODEC_NAME {
         bail!("unsupported storage codec {}", codec.name);
     }
-    if codec.version != CODEC_VERSION {
+    if codec.version < 1 || codec.version > CODEC_VERSION {
         bail!(
-            "unsupported storage codec version {} (expected {})",
-            codec.version,
-            CODEC_VERSION
+            "unsupported storage codec version {} (expected 1..={CODEC_VERSION})",
+            codec.version
         );
     }
     let dtype = parse_dtype_name(&codec.dtype)?;
@@ -421,6 +437,9 @@ fn encode_tensor(tensor: &Tensor, dtype: DType, dtype_code: u8) -> Result<Encode
 
     let mut coded = Vec::new();
     coded.extend_from_slice(MAGIC);
+    // The tensor-level format version (1 = escapes stored raw, 2 = escapes
+    // entropy-coded) is written per tensor so the decoder can discriminate
+    // layouts without guessing from mode.
     coded.push(CODEC_VERSION);
     coded.push(dtype_code);
     coded.push(MODE_CODED);
@@ -437,9 +456,29 @@ fn encode_tensor(tensor: &Tensor, dtype: DType, dtype_code: u8) -> Result<Encode
     for data in &heads_data {
         coded.extend_from_slice(&data.lows);
         push_u64(&mut coded, data.symbols.len() as u64);
+        // v2 escapes the raw escape bytes through zstd; v1 stored them raw.
+        // The per-head escape flag keeps the two payload layouts unambiguous.
+        // The stored length is always the *decoded* escape count so the
+        // decoder can validate it against the symbol stream.
+        let (escapes, escape_mode) = if data.escapes.is_empty() {
+            (Vec::new(), 0u8)
+        } else {
+            let compressed = zstd::encode_all(data.escapes.as_slice(), 3)
+                .context("compressing escape stream")?;
+            if compressed.len() < data.escapes.len() {
+                (compressed, ESCAPE_ZSTD)
+            } else {
+                (data.escapes.clone(), 0u8)
+            }
+        };
+        coded.push(escape_mode);
+        // Stored length is the *decoded* escape count (validates the symbol
+        // stream); the compressed slice length is stored separately so the
+        // decoder knows how many payload bytes to hand to zstd.
         push_u64(&mut coded, data.escapes.len() as u64);
+        push_u64(&mut coded, escapes.len() as u64);
         coded.extend_from_slice(&data.symbols);
-        coded.extend_from_slice(&data.escapes);
+        coded.extend_from_slice(&escapes);
     }
 
     let bytes = if coded.len() < raw_bytes.len() {
@@ -470,7 +509,7 @@ fn decode_tensor(bytes: &[u8], dtype: DType) -> Result<Tensor> {
     }
     let version = *bytes.get(cursor).context("truncated codec version")?;
     cursor += 1;
-    if version != CODEC_VERSION {
+    if !(1..=CODEC_VERSION).contains(&version) {
         bail!("unsupported encoded tensor version {version}");
     }
     let stored_dtype = *bytes.get(cursor).context("truncated codec dtype")?;
@@ -480,6 +519,10 @@ fn decode_tensor(bytes: &[u8], dtype: DType) -> Result<Tensor> {
     }
     let mode = *bytes.get(cursor).context("truncated codec mode")?;
     cursor += 1;
+    // The tensor-level format version discriminates escape layouts: v1
+    // payloads store escapes raw with no flag byte, v2 payloads carry the
+    // per-head flag. Readers key off the version, not the mode.
+    let has_escape_flag = version >= 2;
     let heads = take_u32(bytes, &mut cursor)? as usize;
     let per_head = take_u64(bytes, &mut cursor)? as usize;
     let rank = *bytes.get(cursor).context("truncated tensor shape header")? as usize;
@@ -510,9 +553,30 @@ fn decode_tensor(bytes: &[u8], dtype: DType) -> Result<Tensor> {
         for head in 0..heads {
             let lows = take_bytes(bytes, &mut cursor, per_head)?;
             let symbols_len = take_u64(bytes, &mut cursor)? as usize;
+            let escape_mode = if has_escape_flag {
+                let flag = *bytes.get(cursor).context("truncated escape mode")?;
+                cursor += 1;
+                flag
+            } else {
+                0
+            };
             let escapes_len = take_u64(bytes, &mut cursor)? as usize;
+            // Both length fields are always present: the decoded escape count
+            // (validates the symbol stream) and the stored payload length.
+            let escapes_payload_len = take_u64(bytes, &mut cursor)? as usize;
             let symbols = take_bytes(bytes, &mut cursor, symbols_len)?;
-            let escapes = take_bytes(bytes, &mut cursor, escapes_len)?;
+            let escapes_raw = take_bytes(bytes, &mut cursor, escapes_payload_len)?;
+            let escapes = if escape_mode == ESCAPE_ZSTD {
+                zstd::decode_all(escapes_raw).context("decompressing escape stream")?
+            } else {
+                escapes_raw.to_vec()
+            };
+            if escapes.len() != escapes_len {
+                bail!(
+                    "escape stream decoded to {} bytes, expected {escapes_len}",
+                    escapes.len()
+                );
+            }
             let mut reader = BitReader::new(symbols);
             let mut escape_cursor = 0usize;
             for i in 0..per_head {
