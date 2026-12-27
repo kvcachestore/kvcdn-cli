@@ -1,5 +1,12 @@
 # kvcdn-cli
 
+<!-- product-intro-video -->
+<video src="https://github.com/kvcachestore/kvcdn-cli/releases/download/intro-video/kvcachestore-kvcdn-cli-intro.mp4" controls muted width="100%"></video>
+
+<p align="center"><a href="https://github.com/kvcachestore/kvcdn-cli/releases/download/intro-video/kvcachestore-kvcdn-cli-intro.mp4">Watch or download the intro video (MP4)</a> | <a href="https://github.com/kvcachestore/kvcdn-cli/releases/download/intro-video/kvcachestore-kvcdn-cli-poster.jpg">Poster image</a></p>
+<!-- /product-intro-video -->
+
+
 Releasable command-line tool for KV-cache generation, verification, quantization, and hosted sharing for LLMs.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and dispatch contract.
