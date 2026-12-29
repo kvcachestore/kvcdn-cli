@@ -121,6 +121,73 @@ pub fn select_layer_indices(
     Ok(out)
 }
 
+/// Accumulate GQA-grouped observation-window softmax attention over prefix keys.
+///
+/// Only captures prefill passes from `offset == 0` with batch 1 and `seq_len > 1`
+/// and a nonzero `window`. `probs` has shape `(1, num_heads, seq_len, kv_len)` and
+/// `num_kv_groups` is `num_heads / num_kv_heads`. Stored values are row-major
+/// `[kv_head][pos]` of length `num_kv_heads * prefix_len`.
+pub fn accumulate_observation_scores(
+    stored: &mut Option<Vec<f32>>,
+    probs: &Tensor,
+    offset: usize,
+    window: usize,
+    num_kv_heads: usize,
+    num_kv_groups: usize,
+) -> Result<()> {
+    if window == 0 || offset != 0 {
+        return Ok(());
+    }
+    let (b, h, l, kv_len) = probs.dims4()?;
+    if b != 1 || h != num_kv_heads * num_kv_groups || l <= 1 {
+        return Ok(());
+    }
+    let obs = window.min(l);
+    let prefix = l - obs;
+    if prefix == 0 {
+        return Ok(());
+    }
+    let flat = probs
+        .to_dtype(DType::F32)?
+        .contiguous()?
+        .flatten_all()?
+        .to_vec1::<f32>()?;
+    if flat.len() != h * l * kv_len {
+        candle_core::bail!(
+            "unexpected probability buffer length {} for shape {:?}",
+            flat.len(),
+            probs.shape()
+        );
+    }
+    let mut acc = vec![0.0f32; num_kv_heads * prefix];
+    for group in 0..num_kv_heads {
+        for q in (l - obs)..l {
+            for g in 0..num_kv_groups {
+                let head = group * num_kv_groups + g;
+                let row_start = (q * h + head) * kv_len;
+                for pos in 0..prefix {
+                    acc[group * prefix + pos] += flat[row_start + pos];
+                }
+            }
+        }
+    }
+    *stored = Some(match stored.take() {
+        Some(mut prev) if prev.len() == acc.len() => {
+            for (dst, src) in prev.iter_mut().zip(acc) {
+                *dst += src;
+            }
+            prev
+        }
+        _ => acc,
+    });
+    Ok(())
+}
+
+/// Drain a layer's accumulated row-major `[kv_head][pos]` scores.
+pub fn drain_layer_scores(stored: &mut Option<Vec<f32>>) -> Result<Option<Vec<f32>>> {
+    Ok(stored.take())
+}
+
 /// Gather per-KV-group top-k dynamic pages plus the dense recent tail before `repeat_kv`.
 ///
 /// Only complete pages inside `0..(S - recent_tail)` are eligible, so every KV
@@ -356,6 +423,24 @@ mod tests {
         let head1_dim0: Vec<f32> = (0..6).map(|t| k_flat[(6 + t) * 4]).collect();
         assert_eq!(head0_dim0, vec![100.0, 100.0, 100.0, 100.0, 0.25, 0.25]);
         assert_eq!(head1_dim0, vec![100.0, 100.0, 100.0, 100.0, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn observation_score_accumulation_sums_over_queries_and_gqa_groups() {
+        let dev = Device::Cpu;
+        // 4 query heads (2 kv heads x 2 groups), 8 query rows, 8 keys; uniform softmax 1/8.
+        let probs = Tensor::from_vec(vec![0.125f32; 4 * 8 * 8], (1, 4, 8, 8), &dev).unwrap();
+        let mut stored = None;
+        accumulate_observation_scores(&mut stored, &probs, 0, 3, 2, 2).unwrap();
+        // offset != 0 and window == 0 do nothing.
+        accumulate_observation_scores(&mut stored, &probs, 8, 3, 2, 2).unwrap();
+        let flat = drain_layer_scores(&mut stored).unwrap().unwrap();
+        assert!(drain_layer_scores(&mut stored).unwrap().is_none());
+        assert_eq!(flat.len(), 2 * 5);
+        // 3 observation queries x 2 group heads x 1/8 probability = 0.75 per position.
+        for v in flat {
+            assert!((v - 0.75).abs() < 1e-5, "unexpected score {v}");
+        }
     }
 
     #[test]

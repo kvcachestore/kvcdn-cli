@@ -6,6 +6,7 @@ use candle_core::{DType, Device, Module, Result, Tensor};
 use candle_nn::{Activation, Linear, RmsNorm, VarBuilder, linear, linear_no_bias};
 use std::sync::Arc;
 
+use crate::models::phase::{PrefillAttentionScores, SparseDecodeConfig};
 use crate::models::{CausalLM, KVCache, ModelConfig};
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -126,6 +127,9 @@ struct Qwen2Attention {
     rotary_emb: Arc<Qwen2RotaryEmbedding>,
     k_cache: Option<Tensor>,
     v_cache: Option<Tensor>,
+    prefill_score_window: usize,
+    prefill_scores: Option<Vec<f32>>,
+    sparse_decode: Option<SparseDecodeConfig>,
 }
 
 impl Qwen2Attention {
@@ -157,6 +161,9 @@ impl Qwen2Attention {
             rotary_emb,
             k_cache: None,
             v_cache: None,
+            prefill_score_window: 0,
+            prefill_scores: None,
+            sparse_decode: None,
         })
     }
 
@@ -187,11 +194,17 @@ impl Qwen2Attention {
             None => v.clone(),
             Some(prev) => Tensor::cat(&[&prev, &v], 2)?,
         });
-        let k = self.k_cache.as_ref().unwrap();
-        let v = self.v_cache.as_ref().unwrap();
+        let k_cache_ref = self.k_cache.as_ref().unwrap();
+        let v_cache_ref = self.v_cache.as_ref().unwrap();
 
-        let k = repeat_kv(k.clone(), self.num_kv_groups)?.contiguous()?;
-        let v = repeat_kv(v.clone(), self.num_kv_groups)?.contiguous()?;
+        let (k_sel, v_sel) = match &self.sparse_decode {
+            Some(cfg) if l == 1 => {
+                crate::models::phase::select_sparse_kv(&q, k_cache_ref, v_cache_ref, cfg)?
+            }
+            _ => (k_cache_ref.clone(), v_cache_ref.clone()),
+        };
+        let k = repeat_kv(k_sel, self.num_kv_groups)?.contiguous()?;
+        let v = repeat_kv(v_sel, self.num_kv_groups)?.contiguous()?;
 
         let scale = 1.0 / (self.head_dim as f64).sqrt();
         let mut scores = (q.matmul(&k.transpose(2, 3)?)? * scale)?;
@@ -199,6 +212,14 @@ impl Qwen2Attention {
             scores = scores.broadcast_add(m)?;
         }
         let probs = candle_nn::ops::softmax_last_dim(&scores)?;
+        crate::models::phase::accumulate_observation_scores(
+            &mut self.prefill_scores,
+            &probs,
+            offset,
+            self.prefill_score_window,
+            self.num_kv_heads,
+            self.num_kv_groups,
+        )?;
         let ctx = probs.matmul(&v)?;
 
         ctx.transpose(1, 2)?
@@ -209,6 +230,22 @@ impl Qwen2Attention {
     fn clear_kv_cache(&mut self) {
         self.k_cache = None;
         self.v_cache = None;
+        self.prefill_scores = None;
+    }
+
+    fn set_prefill_score_window(&mut self, window: usize) {
+        self.prefill_score_window = window;
+        if window == 0 {
+            self.prefill_scores = None;
+        }
+    }
+
+    fn set_sparse_decode(&mut self, cfg: Option<SparseDecodeConfig>) {
+        self.sparse_decode = cfg;
+    }
+
+    fn take_prefill_scores(&mut self) -> Result<Option<Vec<f32>>> {
+        crate::models::phase::drain_layer_scores(&mut self.prefill_scores)
     }
 
     fn get_kv_cache(&self) -> Option<(Tensor, Tensor)> {
@@ -301,6 +338,50 @@ impl Model {
         for l in &mut self.layers {
             l.clear_kv_cache();
         }
+    }
+
+    fn set_prefill_score_window(&mut self, window: usize) {
+        for l in &mut self.layers {
+            l.self_attn.set_prefill_score_window(window);
+        }
+    }
+
+    fn set_sparse_decode(&mut self, cfg: Option<SparseDecodeConfig>) {
+        for l in &mut self.layers {
+            l.self_attn.set_sparse_decode(cfg.clone());
+        }
+    }
+
+    fn take_prefill_kv_scores(&mut self) -> Result<Option<PrefillAttentionScores>> {
+        let mut layers = Vec::with_capacity(self.layers.len());
+        for l in &mut self.layers {
+            layers.push(l.self_attn.take_prefill_scores()?);
+        }
+        if layers.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let num_kv = self.config.num_key_value_heads;
+        let mut per_layer = Vec::with_capacity(layers.len());
+        let mut prefix_len: Option<usize> = None;
+        for flat in layers.into_iter().flatten() {
+            if num_kv == 0 || flat.len() % num_kv != 0 {
+                candle_core::bail!("invalid captured phase score length {}", flat.len());
+            }
+            let p = flat.len() / num_kv;
+            match prefix_len {
+                None => prefix_len = Some(p),
+                Some(prev) if prev == p => {}
+                _ => candle_core::bail!("inconsistent captured phase prefix lengths"),
+            }
+            per_layer.push(flat);
+        }
+        if per_layer.len() != self.layers.len() {
+            candle_core::bail!("missing phase scores for some layers");
+        }
+        Ok(prefix_len.map(|p| PrefillAttentionScores {
+            prefix_len: p,
+            per_layer,
+        }))
     }
 
     fn causal_mask(&self, b: usize, tgt: usize, offset: usize) -> Result<Tensor> {
@@ -422,5 +503,35 @@ impl CausalLM for ModelForCausalLM {
 
     fn config(&self) -> ModelConfig {
         to_model_config(self.base.config())
+    }
+
+    fn rope_config(&self) -> Option<crate::models::rope::RopeConfig> {
+        Some(crate::models::rope::RopeConfig {
+            head_dim: self.base.config().head_dim(),
+            rope_theta: self.base.config().rope_theta as f32,
+            rope_scaling: None,
+        })
+    }
+
+    fn kv_dtype(&self) -> DType {
+        self.base.dtype
+    }
+
+    fn supports_phase_attention(&self) -> bool {
+        true
+    }
+
+    fn set_prefill_score_window(&mut self, window: usize) -> Result<()> {
+        self.base.set_prefill_score_window(window);
+        Ok(())
+    }
+
+    fn take_prefill_kv_scores(&mut self) -> Result<Option<PrefillAttentionScores>> {
+        self.base.take_prefill_kv_scores()
+    }
+
+    fn set_sparse_decode(&mut self, config: Option<SparseDecodeConfig>) -> Result<()> {
+        self.base.set_sparse_decode(config);
+        Ok(())
     }
 }
