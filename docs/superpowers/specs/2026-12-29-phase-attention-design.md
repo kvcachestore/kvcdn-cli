@@ -151,6 +151,14 @@ have been appended to the cache and before `repeat_kv`:
 - Persisted sidecar `phase` is optional (`#[serde(default, skip_serializing_if =
   "Option::is_none")]`) so older sidecars deserialize unchanged.
 
+Implementation note on Llama continuation: making multi-token prompts after a cached prefix
+work on Llama also fixed two pre-existing bugs in `src/models/llama.rs`:
+`build_causal_mask` produced `seq_len * seq_len` entries for a `(seq_len, seq_len +
+index_pos)` shape with inverted keep/mask positions and an `F32` predicate that
+candle CPU `where_cond` rejects. The mask now has shape `(seq_len, seq_len + index_pos)`
+and a `U8` predicate (1 = mask future positions). Qwen2 also gained explicit
+`rope_config()` and `kv_dtype()` overrides.
+
 ## Error handling and scope boundaries
 
 - Clear error if model does not support phase attention, context is empty,

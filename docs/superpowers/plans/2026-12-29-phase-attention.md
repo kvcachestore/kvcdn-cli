@@ -16,10 +16,10 @@
 - Create: `src/models/phase.rs`
 - Modify: `src/models/mod.rs` (register `pub mod phase;`, `pub use phase::{...};`, extend `CausalLM` with default methods and import `SparseDecodeConfig`)
 
-- [ ] **Step 1: Write failing unit tests in `src/models/phase.rs`**
+- [x] **Step 1: Write failing unit tests in `src/models/phase.rs`**
   Test `average_pool_1d` values, `select_layer_indices` (mandatory sinks + obs tail + top-ranked scores summed across KV heads, budget clamp to mandatory length, deterministic tie-break, `prefix_len` boundary), and `select_sparse_kv` (shape `(1, n_kv, sel_len, D)` preserved dtype, disjoint pages plus recent tail, query-aligned group selects high-norm key page). Write minimal structs and function signatures so `cargo test phase` compiles with failing `unimplemented!()` or assertions, then run `cargo test --lib models::phase` expecting failures.
 
-- [ ] **Step 2: Implement pure helpers and `select_sparse_kv`**
+- [x] **Step 2: Implement pure helpers and `select_sparse_kv`**
   Types (all `pub`, `Clone`, `Debug`; configs also `Serialize, Deserialize, PartialEq`):
 
 ```rust
@@ -87,14 +87,14 @@ pub fn select_sparse_kv(
 - Per group `g`: compute `q_abs[d]`, `q_sum[d]` by summing over heads `g*group_size..(g+1)*group_size`; top `r` dims sorted by `q_abs` desc then dim asc; score each page `p` summing `q_sum[dim] * (if q_sum[dim] >= 0.0 { kmax } else { kmin })`; select top `sel_pages` pages sorted by score desc then page index asc. Build ascending token positions `p*page..(p+1)*page` (all `< prefix_s`) then extend `prefix_s..s`.
 - Gather per group: build `idx_t = Tensor::from_vec(pos.iter().map(|&i| i as u32).collect::<Vec<_>>(), (len,), k.device())?`, `k.narrow(1, g, 1)?.index_select(&idx_t, 2)?`, same for v; `Tensor::cat(&k_parts, 1)` and `Tensor::cat(&v_parts, 1)`.
 
-- [ ] **Step 3: Add default `CausalLM` methods and re-exports in `src/models/mod.rs`**
+- [x] **Step 3: Add default `CausalLM` methods and re-exports in `src/models/mod.rs`**
   Add `pub mod phase;` (public so `local` and external callers can use types, or `pub(crate) mod phase` with `pub use`; choose `pub mod phase` and `pub use phase::{PhaseAttentionMeta, PrefillAttentionScores, SparseDecodeConfig, PHASE_ARTIFACT_KIND};`). On `CausalLM` add:
   - `fn supports_phase_attention(&self) -> bool { false }`
   - `fn set_prefill_score_window(&mut self, _window: usize) -> candle_core::Result<()> { candle_core::bail!("prefill attention scoring is not supported for this model family") }`
   - `fn take_prefill_kv_scores(&mut self) -> candle_core::Result<Option<PrefillAttentionScores>> { Ok(None) }`
   - `fn set_sparse_decode(&mut self, _config: Option<SparseDecodeConfig>) -> candle_core::Result<()> { candle_core::bail!("sparse decode is not supported for this model family") }`
 
-- [ ] **Step 4: Run tests and commit**
+- [x] **Step 4: Run tests and commit**
   `cargo test --lib models::phase` PASS. Commit `feat(models): add phase selection and sparse decode helpers`.
 
 ### Task 2: RoPE key repositioning (`src/models/rope.rs`)
@@ -102,13 +102,13 @@ pub fn select_sparse_kv(
 **Files:**
 - Modify: `src/models/rope.rs` (`RotaryEmbedding` method + unit tests)
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   Build `RotaryEmbedding::new(8, 64, 10000.0, None, DType::F32, &Device::Cpu)`. With random/sequential K `(1, 2, 6, 8)`, check `reposition_keys(&k, &[0,1,2,3,4,5])` equals `k` (or close within 1e-4). Check gapped `orig = [1, 5, 9, 12]` recovers `apply(&stripped_at_orig, 0..4)` positions: build `k` by applying rope at orig positions to an unrotated base tensor `x_orig` (narrow slices stacked), then `reposition_keys` must equal `rope(x_compact_unrotated, cos[0..4], sin[0..4])`. Run test to confirm missing method failure.
 
-- [ ] **Step 2: Implement `pub fn reposition_keys(&self, k: &Tensor, orig_positions: &[u32]) -> Result<Tensor>`**
+- [x] **Step 2: Implement `pub fn reposition_keys(&self, k: &Tensor, orig_positions: &[u32]) -> Result<Tensor>`**
   `m = orig_positions.len()`; if 0 bail. `idx = Tensor::from_vec(orig_positions.to_vec(), (m,), k.device())?`; `cos_o = self.cos.index_select(&idx, 0)?`; `sin_o = self.sin.index_select(&idx, 0)?`; `neg_sin_o = sin_o.neg()?`; `unrot = candle_nn::rotary_emb::rope(&k.contiguous()?, &cos_o, &neg_sin_o)?`; `cos_c = self.cos.narrow(0, 0, m)?`; `sin_c = self.sin.narrow(0, 0, m)?`; `candle_nn::rotary_emb::rope(&unrot.contiguous()?, &cos_c, &sin_c)`.
 
-- [ ] **Step 3: Run `cargo test --lib models::rope` and commit**
+- [x] **Step 3: Run `cargo test --lib models::rope` and commit**
   Commit `feat(models): support re-embedding cache keys at dense positions`.
 
 ### Task 3: Adapter support in Qwen2, Qwen3, Llama
@@ -118,7 +118,7 @@ pub fn select_sparse_kv(
 - Modify: `src/models/qwen3.rs`
 - Modify: `src/models/llama.rs`
 
-- [ ] **Step 1: Add per-attention fields and capture/sparse branches in each adapter**
+- [x] **Step 1: Add per-attention fields and capture/sparse branches in each adapter**
   Fields on each attention struct: `prefill_score_window: usize`, `prefill_scores: Option<Tensor>`, `sparse_decode: Option<SparseDecodeConfig>`, initialized in `new`. In `clear_kv_cache` set `self.prefill_scores = None` (keep window/config). Add small accessor helpers on the attention or layer:
   `set_phase_options(&mut self, score_window: Option<usize>, sparse: Option<Option<SparseDecodeConfig>>)` or separate `set_prefill_score_window`, `set_sparse_decode`, and `take_prefill_scores(&mut self) -> Result<Option<Vec<f32>>>` (flattens stored `(1, n_kv, prefix)` F32 tensor with `.flatten_all()?.to_vec1::<f32>()` and resets to None).
   In Qwen2/Qwen3 `Qwen2Attention::forward` / Qwen3 equivalent, right after `let probs = ...softmax_last_dim(&scores)?;`:
@@ -152,10 +152,10 @@ pub fn select_sparse_kv(
   ```
   In Llama `CausalSelfAttention::forward`: cache is `cache.kvs[block_idx]` after cat. Apply `select_sparse_kv` on `(&q, &k, &v)` before `repeat_kv` when `seq_len == 1` (`l` in llama is `seq_len`), then continue existing F32 conversion. Capture scores on `att` after softmax when `prefill_score_window > 0 && index_pos == 0 && seq_len > 1` using same formula (`n_rep = self.num_attention_heads / self.num_key_value_heads`, group axis 2 after reshape `(b_sz, num_key_value_heads, n_rep, prefix)`). Ensure `att` softmax is not consumed twice (`probs.matmul(&v)` uses a reference/borrow or clone appropriately). In llama also convert `q` passed to `select_sparse_kv` (llama `q` is F32 before matmul, fine).
 
-- [ ] **Step 2: Wire `CausalLM` impls and add Qwen2 `rope_config`/`kv_dtype`**
+- [x] **Step 2: Wire `CausalLM` impls and add Qwen2 `rope_config`/`kv_dtype`**
   On each `Model`/`Llama` struct add `pub(crate)` methods `set_prefill_score_window`, `take_prefill_kv_scores`, `set_sparse_decode` delegating to layers. Implement the four trait methods on `ModelForCausalLM` for Qwen2, Qwen3, Llama (`supports_phase_attention` returns `true`). For Qwen2 add `rope_config()` returning `RopeConfig { head_dim: self.base.config().head_dim(), rope_theta: self.base.config().rope_theta as f32, rope_scaling: None }` and `kv_dtype()` returning `self.base.dtype`. Verify Qwen3 and Llama already override `kv_dtype()` or default correctly (Qwen3 returns `self.base.dtype`; Llama returns `self.base.cache.cos.dtype()`).
 
-- [ ] **Step 3: Build and run adapter unit tests**
+- [x] **Step 3: Build and run adapter unit tests**
   Run `cargo test --lib models::` and `cargo check`. Commit `feat(models): wire phase scoring and sparse decode in Qwen2, Qwen3, and Llama`.
 
 ### Task 4: Sidecar `phase` field and `kvcdn infer` integration
@@ -165,7 +165,7 @@ pub fn select_sparse_kv(
 - Modify: all `KVArtifact { ... }` struct literals to include `phase: None` (`src/local/kv_io/load.rs`, `save.rs`, `transform_write.rs`, `audit.rs`, `benchmark.rs`, `map.rs`, `markers.rs`, `search.rs`, `src/hosted/prefix.rs`, `src/hosted/upload.rs`)
 - Modify: `src/local/infer.rs`
 
-- [ ] **Step 1: Add field and fix struct literals via compiler errors**
+- [x] **Step 1: Add field and fix struct literals via compiler errors**
   In `KVArtifact` add:
   ```rust
   /// Phase Attention compression and sparse decode settings, when present.
@@ -174,10 +174,10 @@ pub fn select_sparse_kv(
   ```
   Run `cargo check --all-targets` and add `phase: None` to every literal listed by compiler. Add sidecar roundtrip test in `artifacts.rs` (serialize/deserialize JSON with `phase` and legacy JSON without `phase` -> `None`).
 
-- [ ] **Step 2: Update `infer::run`**
+- [x] **Step 2: Update `infer::run`**
   For `args.input != "-"`: call `kv_io::load_kv(&args.input, &bundle.device)` directly. For `args.input == "-"`: keep current temp-file byte load path (remove temp file after load as today). Extract `phase_cfg = artifact.phase.as_ref().map(|p| p.sparse_decode.clone())`; if `Some(cfg)`, call `bundle.model.set_sparse_decode(Some(cfg))?` before `set_kv_cache`. Do not use `unwrap_or(0)` on `dim(2)` for new code path (use `?`). Existing nonexistent-file test must still pass.
 
-- [ ] **Step 3: Run `cargo test --lib` and commit**
+- [x] **Step 3: Run `cargo test --lib` and commit**
   Commit `feat(kv): persist phase settings in sidecars and honor them in infer`.
 
 ### Task 5: `kvcdn phase-attn` command, CLI registration, and docs
@@ -190,10 +190,10 @@ pub fn select_sparse_kv(
 - Modify: `README.md` (command bullet)
 - Modify: `AGENTS.md` (note under Things that are easy to miss)
 
-- [ ] **Step 1: Add `PhaseAttnArgs` in `src/cli.rs`**
+- [x] **Step 1: Add `PhaseAttnArgs` in `src/cli.rs`**
   Derive `clap::Parser, Debug`. Flatten `ModelSelection` and `ContextSource`. Fields: `output: Option<String>`, `budget: usize` (default 1024), `obs_window: usize` (default 32), `sinks: usize` (default 4), `pool_kernel: usize` (default 7), `decode_top_k: Option<usize>`, `recent_tail: usize` (default 64), `page_size: usize` (default 16), `head_dim_ratio: f32` (default 0.25), `n: usize` (default 32), `device: Option<candle_core::Device>` (with `parse_device` value parser), `format: String` (default `"text"`). Add a clap parse unit test in `src/local/phase_attn.rs` using `clap::Parser::try_parse_from(["phase-attn"])` and `from_arg_matches` or `PhaseAttnArgs::try_parse_from` (clap `Parser` derive implements `try_parse_from` directly).
 
-- [ ] **Step 2: Implement `src/local/phase_attn.rs`**
+- [x] **Step 2: Implement `src/local/phase_attn.rs`**
   Structure:
   - `PhaseSelectParams` validated first: `budget > 0`, `obs_window > 0`, `pool_kernel >= 1`, `page_size > 0`, `head_dim_ratio` finite in `(0.0, 1.0]`, `format` is `"text"` or `"json"`.
   - Load model on `args.device.unwrap_or_else(pick_device fallback CPU)` with `DType::F16` via `load_model_on` and `resolve_revision`. Check `model.supports_phase_attention()` and `model.rope_config()` is Some.
@@ -205,19 +205,19 @@ pub fn select_sparse_kv(
   - `comp_cache`: write to `output` via `transform_write::write_transformed_files` (`artifact_kind: PHASE_ARTIFACT_KIND.to_string()`, `quantized: false`, `num_tokens: m`, `prompt: Some(context.clone())`, `tokens`: layer-0 surviving original `ctx_tokens[idx]` values, `base_digest: None`, `inputs: &[]`). Ensure parent dir exists and output is not aliased to input (inputs empty is fine; refuse overwriting input if explicit output equals input context? Context is txt; output `.kv` distinct). Then update sidecar: `let mut meta = kv_io::read_meta(&output)?.context("missing sidecar after phase write")?; meta.phase = Some(phase_meta); kv_io::write_meta(&output, &meta)?;`
   - Compressed continuation: `bundle.model.set_kv_cache(comp_cache)?`, `bundle.model.set_sparse_decode(Some(sparse_cfg))?`, `b = generate(&mut bundle, &q_tokens, m, args.n)?`. Count position-wise matches `a.iter().zip(&b).filter(|(x,y)| x==y).count()`. Decode both token lists with `bundle.tokenizer.decode`. Print summary text or serde JSON (`model`, `path`, `original_tokens`, `kept_tokens`, `compression_ratio`, `nbytes`, `full_bytes`, `matched_tokens`, `n`, `baseline_tokens`, `phase_tokens`, `baseline_text`, `phase_text`). Do NOT write certificate. Return `Ok(())`.
 
-- [ ] **Step 3: Wire main.rs and docs**
+- [x] **Step 3: Wire main.rs and docs**
   Add `PhaseAttn(PhaseAttnArgs)` doc comment "Two-stage prefill/decode Phase Attention KV compression.", `command_name` -> `"phase-attn"`, dispatch `local::phase_attn::run(args)`, import `PhaseAttnArgs`. Add README command bullet and AGENTS.md note. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`. Commit `feat(cli): add kvcdn phase-attn two-stage compression command`.
 
 ### Task 6: End-to-end verification on cached checkpoints
 
 **Files:** none (runtime verification only; clean temporary outputs afterwards)
 
-- [ ] **Step 1: Run phase-attn on cached Qwen2-0.5B-Instruct and Qwen3-0.6B**
+- [x] **Step 1: Run phase-attn on cached Qwen2-0.5B-Instruct and Qwen3-0.6B**
   Build debug or release binary (`cargo build`) and run with `HF_HUB_OFFLINE=1`:
   `target/debug/kvcdn phase-attn --model Qwen/Qwen2-0.5B-Instruct --revision main --context-file tests/fixtures/context.txt --obs-window 16 --budget 32 --decode-top-k 16 --recent-tail 16 --n 16 --output /tmp/kvcdn-phase-test/q2.kv`
   (Fixture has ~63 words so around 80-100 tokens; verify token length first and adjust budgets if needed. If revision `main` mismatches cached snapshot revision resolution, omit `--revision` or use HF default resolution that works offline for `verify`.)
   Run `target/debug/kvcdn infer --model Qwen/Qwen2-0.5B-Instruct --input /tmp/kvcdn-phase-test/q2.kv --question "What is cached?" --n 8` and confirm it loads and outputs tokens.
-- [ ] **Step 2: Clean `/tmp/kvcdn-phase-test` and confirm `git status` is clean**
+- [x] **Step 2: Clean `/tmp/kvcdn-phase-test` and confirm `git status` is clean**
 
 ## Self-Review Notes
 
