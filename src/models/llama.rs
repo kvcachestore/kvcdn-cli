@@ -8,6 +8,7 @@ use candle_nn::{Embedding, Linear, RmsNorm, VarBuilder, embedding, linear_no_bia
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
+use crate::models::phase::{PrefillAttentionScores, SparseDecodeConfig};
 use crate::models::{CausalLM, KVCache, ModelConfig};
 
 const DEFAULT_MAX_SEQ_LEN: usize = 4096;
@@ -211,14 +212,11 @@ impl Cache {
 }
 
 fn build_causal_mask(seq_len: usize, index_pos: usize, device: &Device) -> Result<Tensor> {
-    let mask: Vec<f32> = (0..seq_len)
-        .flat_map(|i| {
-            let end = i + index_pos + 1;
-            let start = index_pos;
-            (0..seq_len).map(move |j| if j + start < end { 1f32 } else { 0f32 })
-        })
+    let kv_len = seq_len + index_pos;
+    let mask: Vec<u8> = (0..seq_len)
+        .flat_map(|i| (0..kv_len).map(move |j| u8::from(j > i + index_pos)))
         .collect();
-    Tensor::from_vec(mask, (seq_len, seq_len + index_pos), device)
+    Tensor::from_vec(mask, (seq_len, kv_len), device)
 }
 
 fn repeat_kv(xs: Tensor, n_rep: usize) -> Result<Tensor> {
@@ -242,6 +240,9 @@ struct CausalSelfAttention {
     num_key_value_heads: usize,
     head_dim: usize,
     max_position_embeddings: usize,
+    prefill_score_window: usize,
+    prefill_scores: Option<Vec<f32>>,
+    sparse_decode: Option<SparseDecodeConfig>,
 }
 
 impl CausalSelfAttention {
@@ -253,7 +254,7 @@ impl CausalSelfAttention {
     }
 
     fn forward(
-        &self,
+        &mut self,
         x: &Tensor,
         index_pos: usize,
         block_idx: usize,
@@ -306,8 +307,13 @@ impl CausalSelfAttention {
         }
         cache.kvs[block_idx] = Some((k.clone(), v.clone()));
 
-        let k = repeat_kv(k, self.num_attention_heads / self.num_key_value_heads)?;
-        let v = repeat_kv(v, self.num_attention_heads / self.num_key_value_heads)?;
+        let (k_sel, v_sel) = match &self.sparse_decode {
+            Some(cfg) if seq_len == 1 => crate::models::phase::select_sparse_kv(&q, &k, &v, cfg)?,
+            _ => (k, v),
+        };
+        let n_rep = self.num_attention_heads / self.num_key_value_heads;
+        let k = repeat_kv(k_sel, n_rep)?;
+        let v = repeat_kv(v_sel, n_rep)?;
 
         let in_dtype = q.dtype();
         let q = q.to_dtype(DType::F32)?;
@@ -324,6 +330,14 @@ impl CausalSelfAttention {
         };
 
         let att = candle_nn::ops::softmax_last_dim(&att)?;
+        crate::models::phase::accumulate_observation_scores(
+            &mut self.prefill_scores,
+            &att,
+            index_pos,
+            self.prefill_score_window,
+            self.num_key_value_heads,
+            n_rep,
+        )?;
         let y = att
             .matmul(&v.contiguous()?)?
             .to_dtype(in_dtype)?
@@ -350,7 +364,25 @@ impl CausalSelfAttention {
             num_key_value_heads: cfg.num_key_value_heads,
             head_dim,
             max_position_embeddings: cfg.max_position_embeddings,
+            prefill_score_window: 0,
+            prefill_scores: None,
+            sparse_decode: None,
         })
+    }
+
+    fn set_prefill_score_window(&mut self, window: usize) {
+        self.prefill_score_window = window;
+        if window == 0 {
+            self.prefill_scores = None;
+        }
+    }
+
+    fn set_sparse_decode(&mut self, cfg: Option<SparseDecodeConfig>) {
+        self.sparse_decode = cfg;
+    }
+
+    fn take_prefill_scores(&mut self) -> Result<Option<Vec<f32>>> {
+        crate::models::phase::drain_layer_scores(&mut self.prefill_scores)
     }
 }
 
@@ -397,7 +429,7 @@ struct Block {
 
 impl Block {
     fn forward(
-        &self,
+        &mut self,
         x: &Tensor,
         index_pos: usize,
         block_idx: usize,
@@ -470,7 +502,7 @@ impl Llama {
     pub(crate) fn forward(&mut self, x: &Tensor, index_pos: usize) -> Result<Tensor> {
         let (_b_sz, seq_len) = x.dims2()?;
         let mut x = self.wte.forward(x)?;
-        for (block_idx, block) in self.blocks.iter().enumerate() {
+        for (block_idx, block) in self.blocks.iter_mut().enumerate() {
             x = block.forward(&x, index_pos, block_idx, &mut self.cache, &self.device)?;
         }
         let x = self.ln_f.forward(&x)?;
@@ -481,6 +513,46 @@ impl Llama {
 
     pub(crate) fn clear_kv_cache(&mut self) {
         self.cache.kvs.fill(None);
+        for block in &mut self.blocks {
+            block.attn.prefill_scores = None;
+        }
+    }
+
+    pub(crate) fn set_prefill_score_window(&mut self, window: usize) {
+        for block in &mut self.blocks {
+            block.attn.set_prefill_score_window(window);
+        }
+    }
+
+    pub(crate) fn set_sparse_decode(&mut self, cfg: Option<SparseDecodeConfig>) {
+        for block in &mut self.blocks {
+            block.attn.set_sparse_decode(cfg.clone());
+        }
+    }
+
+    pub(crate) fn take_prefill_kv_scores(&mut self) -> Result<Option<PrefillAttentionScores>> {
+        let num_kv = self.cfg.num_key_value_heads;
+        let mut per_layer = Vec::with_capacity(self.blocks.len());
+        let mut prefix_len: Option<usize> = None;
+        for block in &mut self.blocks {
+            let Some(flat) = block.attn.take_prefill_scores()? else {
+                return Ok(None);
+            };
+            if num_kv == 0 || flat.len() % num_kv != 0 {
+                candle_core::bail!("invalid captured phase score length {}", flat.len());
+            }
+            let p = flat.len() / num_kv;
+            match prefix_len {
+                None => prefix_len = Some(p),
+                Some(prev) if prev == p => {}
+                _ => candle_core::bail!("inconsistent captured phase prefix lengths"),
+            }
+            per_layer.push(flat);
+        }
+        Ok(prefix_len.map(|p| PrefillAttentionScores {
+            prefix_len: p,
+            per_layer,
+        }))
     }
 
     pub(crate) fn kv_cache(&self) -> Result<KVCache> {
@@ -553,6 +625,24 @@ impl CausalLM for ModelForCausalLM {
         to_model_config(&self.base.cfg)
     }
 
+    fn supports_phase_attention(&self) -> bool {
+        true
+    }
+
+    fn set_prefill_score_window(&mut self, window: usize) -> Result<()> {
+        self.base.set_prefill_score_window(window);
+        Ok(())
+    }
+
+    fn take_prefill_kv_scores(&mut self) -> Result<Option<PrefillAttentionScores>> {
+        self.base.take_prefill_kv_scores()
+    }
+
+    fn set_sparse_decode(&mut self, config: Option<SparseDecodeConfig>) -> Result<()> {
+        self.base.set_sparse_decode(config);
+        Ok(())
+    }
+
     fn rope_config(&self) -> Option<crate::models::rope::RopeConfig> {
         Some(crate::models::rope::RopeConfig {
             head_dim: self.base.cfg.head_dim(),
@@ -587,6 +677,43 @@ mod tests {
         let config = scaling_config(Llama3RopeType::Default);
         assert_eq!(rope_scaling_for_mapping(Some(&config)), None);
         assert_eq!(rope_scaling_for_mapping(None), None);
+    }
+
+    #[test]
+    fn causal_mask_with_cached_prefix_allows_past_and_masks_future() {
+        let device = Device::Cpu;
+        let mask = build_causal_mask(2, 3, &device).expect("build mask");
+        assert_eq!(mask.dims(), &[2, 5]);
+        let scores = Tensor::zeros((1, 1, 2, 5), DType::F32, &device).unwrap();
+        let filled = masked_fill(
+            &scores,
+            &mask.broadcast_as(scores.shape()).unwrap(),
+            f32::NEG_INFINITY,
+        )
+        .unwrap();
+        let row0 = filled
+            .narrow(2, 0, 1)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
+        let row1 = filled
+            .narrow(2, 1, 1)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
+        assert!(
+            row0[..4].iter().all(|v| v.is_finite()),
+            "cached past masked: {row0:?}"
+        );
+        assert!(row0[4].is_infinite(), "future token not masked: {row0:?}");
+        assert!(
+            row1.iter().all(|v| v.is_finite()),
+            "past token masked: {row1:?}"
+        );
     }
 
     #[test]

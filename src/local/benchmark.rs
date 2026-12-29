@@ -581,6 +581,7 @@ mod tests {
 
     fn sample_artifact() -> kv_io::KVArtifact {
         kv_io::KVArtifact {
+            phase: None,
             model_name: "test-model".to_string(),
             num_layers: 2,
             num_tokens: 8,

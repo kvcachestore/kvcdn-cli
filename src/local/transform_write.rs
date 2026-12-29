@@ -163,6 +163,7 @@ pub(crate) fn write_transformed<W: TensorWriter, M: MetaWriter>(
         .with_context(|| format!("reading size of {}", spec.output.display()))?
         .len();
     let artifact = KVArtifact {
+        phase: None,
         model_name: spec.model_name.to_string(),
         num_layers: tensors.num_layers(),
         num_tokens: spec.num_tokens,

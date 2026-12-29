@@ -116,6 +116,7 @@ pub fn load_kv<P: AsRef<Path>>(path: P, device: &Device) -> Result<(KVCache, KVA
     Ok((
         layers,
         KVArtifact {
+            phase: None,
             prefix_hashes: None,
             model_name: "unknown".to_string(),
             num_layers,
@@ -253,6 +254,7 @@ pub fn read_kv_metadata<P: AsRef<Path>>(path: P) -> Result<KVArtifact> {
     let nbytes = file.metadata()?.len();
 
     Ok(KVArtifact {
+        phase: None,
         prefix_hashes: None,
         model_name: "unknown".to_string(),
         num_layers,

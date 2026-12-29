@@ -123,6 +123,32 @@ impl RotaryEmbedding {
             device,
         )
     }
+
+    /// Strip RoPE at each token's original position and re-apply dense `0..m` positions.
+    ///
+    /// `k` has shape `(batch, heads, m, head_dim)` and tokens must correspond in
+    /// order to `orig_positions`. Positions must be below the precomputed table length.
+    pub fn reposition_keys(&self, k: &Tensor, orig_positions: &[u32]) -> Result<Tensor> {
+        let m = orig_positions.len();
+        if m == 0 {
+            candle_core::bail!("cannot reposition an empty key sequence");
+        }
+        if k.dim(2)? != m {
+            candle_core::bail!(
+                "key sequence length {} does not match {} original positions",
+                k.dim(2)?,
+                m
+            );
+        }
+        let idx = Tensor::from_vec(orig_positions.to_vec(), (m,), self.cos.device())?;
+        let cos_orig = self.cos.index_select(&idx, 0)?;
+        let sin_orig = self.sin.index_select(&idx, 0)?;
+        let neg_sin_orig = sin_orig.neg()?;
+        let unrot = candle_nn::rotary_emb::rope(&k.contiguous()?, &cos_orig, &neg_sin_orig)?;
+        let cos_dense = self.cos.narrow(0, 0, m)?;
+        let sin_dense = self.sin.narrow(0, 0, m)?;
+        candle_nn::rotary_emb::rope(&unrot.contiguous()?, &cos_dense, &sin_dense)
+    }
 }
 
 impl Rope for RotaryEmbedding {
@@ -213,5 +239,54 @@ mod tests {
         let x = Tensor::randn(0f32, 1f32, (1, 2, 4, 8), &device).unwrap();
         let y = rope.apply(&x, 0).unwrap();
         assert_eq!(x.dims4().unwrap(), y.dims4().unwrap());
+    }
+
+    #[test]
+    fn reposition_keys_strips_gapped_positions_and_applies_dense_ones() {
+        let device = Device::Cpu;
+        let rope = RotaryEmbedding::new(8, 64, 10_000.0, None, DType::F32, &device).unwrap();
+        let unrot = Tensor::randn(0f32, 1f32, (1, 2, 6, 8), &device)
+            .unwrap()
+            .contiguous()
+            .unwrap();
+        let orig: [u32; 6] = [2, 7, 11, 13, 20, 31];
+
+        let mut rotated_parts = Vec::new();
+        for (slot, &pos) in orig.iter().enumerate() {
+            let one = unrot.narrow(2, slot, 1).unwrap().contiguous().unwrap();
+            rotated_parts.push(rope.apply(&one, pos as usize).unwrap());
+        }
+        let refs: Vec<&Tensor> = rotated_parts.iter().collect();
+        let rotated = Tensor::cat(&refs, 2).unwrap();
+
+        let dense = rope.apply(&unrot, 0).unwrap();
+        let got = rope.reposition_keys(&rotated, &orig).unwrap();
+        let max_diff = (dense - got)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .max_all()
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap();
+        assert!(max_diff < 1e-4, "max diff {max_diff}");
+    }
+
+    #[test]
+    fn reposition_keys_contiguous_positions_is_identity() {
+        let device = Device::Cpu;
+        let rope = RotaryEmbedding::new(8, 32, 10_000.0, None, DType::F32, &device).unwrap();
+        let k = Tensor::randn(0f32, 1f32, (1, 2, 5, 8), &device).unwrap();
+        let rotated = rope.apply(&k, 0).unwrap();
+        let got = rope.reposition_keys(&rotated, &[0, 1, 2, 3, 4]).unwrap();
+        let max_diff = (rotated - got)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .max_all()
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap();
+        assert!(max_diff < 1e-4, "max diff {max_diff}");
     }
 }

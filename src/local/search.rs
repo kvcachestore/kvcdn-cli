@@ -165,6 +165,7 @@ mod tests {
 
     fn make_artifact(model_name: &str, tokens: Vec<u32>, num_tokens: usize) -> KVArtifact {
         KVArtifact {
+            phase: None,
             prefix_hashes: None,
             model_name: model_name.to_string(),
             num_layers: 1,

@@ -130,6 +130,7 @@ mod tests {
 
     fn sample_artifact() -> KVArtifact {
         KVArtifact {
+            phase: None,
             prefix_hashes: None,
             model_name: "Qwen/Qwen3-0.6B".to_string(),
             num_layers: 28,

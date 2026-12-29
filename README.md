@@ -46,6 +46,7 @@ No authentication is required for local generation, verification, quantization, 
 - `kvcdn quant` — quantize a KV artifact and optionally run token-exact verification. `--pro-kv` subtracts each layer's mean offset before quantizing (PRO-KV) so the int8 range covers the actual spread; the artifact stores the offsets and any reader dequantizes them exactly.
 - `kvcdn compress` — experimental lossless artifact compression: `--codec zstd` (works on raw and quantized artifacts) or `--codec loomkv-lite` (F16/BF16 exponent codec with zstd-coded escape streams).
 - `kvcdn window` — StreamingLLM-style windowed variant: keep `--sinks` leading tokens plus a `--tail` rolling window, evict the middle.
+- `kvcdn phase-attn` — two-stage Phase Attention (prefill/decode) compression: Stage 1 keeps tokens weighted by prefill observation-window attention per layer and repositions RoPE keys densely into a compact raw `.kv` artifact; Stage 2 runs query-aware top-k page sparse decode plus a dense recent tail during continuation and in `kvcdn infer` for file inputs. Supported on Llama, Qwen2, and Qwen3 models. Reports greedy token match rate against full-KV continuation (lossy; no token-exact certificate). Example: `kvcdn phase-attn --model Qwen/Qwen3-0.6B --context-file doc.txt --budget 1024 --n 32`.
 - `kvcdn search` — find saved KV artifacts by longest token-prefix match.
 - `kvcdn login` — authenticate with the hosted service via OIDC.
 - `kvcdn logout` — remove stored OIDC tokens and API key.
