@@ -41,6 +41,7 @@ npm run dev       # tsx src/index.ts
 - Backend artifact S3 layout: `artifacts/customers/{customer_id}/orgs/{org}/projects/{project}/{artifact_id}/` with `.meta.json` metadata sidecar.
 - `GET /api/v1/quota` returns the authenticated customer's quota limits and current utilization (organizations, projects, artifacts, storage bytes). Limits are configurable via `KVCDN_QUOTA_ORGS`, `KVCDN_QUOTA_PROJECTS`, `KVCDN_QUOTA_ARTIFACTS`, and `KVCDN_QUOTA_STORAGE_BYTES`.
 - The CLI exposes the same data through `kvcdn quota` (default table output) and `kvcdn quota --format json`.
+- `kvcdn phase-attn` (two-stage prefill/decode compression) supports Qwen2, Qwen3, and Llama adapters, stores `PhaseAttentionMeta` under the sidecar `phase` field with `artifact_kind: "phase-attn"`, repositions surviving K to dense positions `0..M-1`, and enables Stage-2 sparse decode automatically in `kvcdn infer` for file inputs (stdin input runs dense continuation over the compact cache).
 - `backend/tsconfig.json` excludes `src/**/*.test.ts`; `jest.config.js` uses `ts-jest` with `useESM: true` and maps `.js` imports back to `.ts` files. Do not run `jest` without `NODE_OPTIONS='--experimental-vm-modules'`.
 - CLI config resolution order for hosted commands: CLI flag → `KVCDN_*` env var → `~/.config/kvcdn/config.toml` → default.
 - KV cache files use the `.kv` extension. Explicit `--kv-path`/`--output`/`--input` paths that do not end in `.kv` are automatically suffixed with `.kv`.

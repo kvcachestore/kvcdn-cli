@@ -39,9 +39,9 @@ pub fn run(args: InferArgs) -> Result<Vec<u32>> {
     };
     let num_ctx_tokens = cache
         .first()
-        .map(|(k, _)| k.dim(2))
-        .transpose()?
-        .unwrap_or(0);
+        .context("loaded KV cache has no layers")?
+        .0
+        .dim(2)?;
     if let Some(phase) = &artifact.phase {
         bundle
             .model

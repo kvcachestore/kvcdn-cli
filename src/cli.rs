@@ -204,6 +204,53 @@ pub struct WindowArgs {
     pub tail: usize,
 }
 
+/// Two-stage Phase Attention compression: prefill-score KV eviction plus
+/// query-aware sparse decode, saved as a compacted raw `.kv` artifact.
+#[derive(Parser, Debug)]
+#[non_exhaustive]
+pub struct PhaseAttnArgs {
+    #[command(flatten)]
+    pub model_selection: ModelSelection,
+    #[command(flatten)]
+    pub context_source: ContextSource,
+    /// Path to write the compacted artifact. Defaults to `<context-stem>.phase.kv`.
+    #[arg(long)]
+    pub output: Option<String>,
+    /// Target number of surviving context tokens per layer after prefill eviction.
+    #[arg(long, default_value_t = 1024)]
+    pub budget: usize,
+    /// Trailing prompt tokens whose prefill queries score earlier tokens.
+    #[arg(long, default_value_t = 32)]
+    pub obs_window: usize,
+    /// Leading sink tokens always kept per layer.
+    #[arg(long, default_value_t = 4)]
+    pub sinks: usize,
+    /// Average-pooling kernel over prefix importance scores (1 disables pooling).
+    #[arg(long, default_value_t = 7)]
+    pub pool_kernel: usize,
+    /// Stage-2 dynamic top-k token budget per decode step (defaults to budget / 2).
+    #[arg(long)]
+    pub decode_top_k: Option<usize>,
+    /// Trailing cache tokens always attended densely during decode.
+    #[arg(long, default_value_t = 64)]
+    pub recent_tail: usize,
+    /// Key summary page size for query-aware page scoring.
+    #[arg(long, default_value_t = 16)]
+    pub page_size: usize,
+    /// Fraction of head dimensions used for approximate page scoring, in (0, 1].
+    #[arg(long, default_value_t = 0.25)]
+    pub head_dim_ratio: f32,
+    /// Number of continuation tokens compared against full-KV continuation.
+    #[arg(long, default_value_t = 32)]
+    pub n: usize,
+    /// Device to run on: cpu, cuda, or metal. Auto-selected when omitted.
+    #[arg(long, value_parser = crate::models::engine::parse_device)]
+    pub device: Option<candle_core::Device>,
+    /// Output format: text or json.
+    #[arg(long, default_value = "text")]
+    pub format: String,
+}
+
 /// Experimental: map a saved KV artifact into another same-family model.
 #[derive(Parser)]
 #[non_exhaustive]

@@ -3,8 +3,8 @@ use clap::Parser;
 use kvcdn::cli::{
     AdminArgs, ApiKeyArgs, ApplyArgs, AuditArgs, BenchmarkArgs, CompressArgs, DeleteArgs,
     DeltaArgs, DiagArgs, DownloadArgs, InferArgs, ListArgs, LoginArgs, LogoutArgs, MapArgs,
-    PlotArgs, QuantArgs, QuotaArgs, ScrubArgs, SearchArgs, UploadArgs, VerifyArgs, WhoamiArgs,
-    WindowArgs,
+    PhaseAttnArgs, PlotArgs, QuantArgs, QuotaArgs, ScrubArgs, SearchArgs, UploadArgs, VerifyArgs,
+    WhoamiArgs, WindowArgs,
 };
 use kvcdn::cli::{AdminCommand, ApiKeyCommand};
 use kvcdn::telemetry::{self, TelemetryEvent};
@@ -33,6 +33,8 @@ enum Cli {
     Compress(CompressArgs),
     /// StreamingLLM-style windowed variant: keep sinks plus a rolling tail.
     Window(WindowArgs),
+    /// Two-stage prefill/decode Phase Attention KV compression.
+    PhaseAttn(PhaseAttnArgs),
     /// Experimental: map a KV artifact into a same-family target model.
     Map(MapArgs),
     /// Create a delta between two caches with identical layouts and token counts (not blending or reordering).
@@ -78,6 +80,7 @@ fn command_name(cli: &Cli) -> &'static str {
         Cli::Quant(_) => "quant",
         Cli::Compress(_) => "compress",
         Cli::Window(_) => "window",
+        Cli::PhaseAttn(_) => "phase-attn",
         Cli::Map(_) => "map",
         Cli::Delta(_) => "delta",
         Cli::Apply(_) => "apply",
@@ -112,6 +115,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Cli::Quant(args) => local::quant::run(args),
         Cli::Compress(args) => local::compress::run(args),
         Cli::Window(args) => local::window::run(args),
+        Cli::PhaseAttn(args) => local::phase_attn::run(args),
         Cli::Map(args) => local::map::run(args),
         Cli::Delta(args) => local::delta::run(&args.base, &args.target, &args.out),
         Cli::Apply(args) => local::delta::apply(&args.base, &args.delta, &args.out),

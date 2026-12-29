@@ -11,6 +11,7 @@ pub mod kv_quant;
 pub mod lossless;
 pub mod map;
 pub mod markers;
+pub mod phase_attn;
 pub mod plot;
 pub mod prefill;
 pub mod quant;
