@@ -102,8 +102,8 @@ pub fn select_layer_indices(
     let pooled = average_pool_1d(&per_pos, params.pool_kernel);
 
     let mut mandatory = vec![false; total_len];
-    for pos in 0..params.sinks.min(prefix_len) {
-        mandatory[pos] = true;
+    for flag in mandatory.iter_mut().take(params.sinks.min(prefix_len)) {
+        *flag = true;
     }
     for flag in &mut mandatory[prefix_len..total_len] {
         *flag = true;
@@ -265,10 +265,14 @@ pub fn select_sparse_kv(
         let positions: Vec<u32> = if sel_pages > 0 {
             let mut q_abs = vec![0.0f32; d];
             let mut q_sum = vec![0.0f32; d];
-            for head in group * group_size..(group + 1) * group_size {
-                for dim in 0..d {
-                    q_abs[dim] += q_last[head][dim].abs();
-                    q_sum[dim] += q_last[head][dim];
+            for head_q in q_last
+                .iter()
+                .take((group + 1) * group_size)
+                .skip(group * group_size)
+            {
+                for (dim, &val) in head_q.iter().take(d).enumerate() {
+                    q_abs[dim] += val.abs();
+                    q_sum[dim] += val;
                 }
             }
             let mut dims: Vec<usize> = (0..d).collect();
@@ -311,8 +315,16 @@ pub fn select_sparse_kv(
 
         let pos_len = positions.len();
         let idx_t = Tensor::from_vec(positions, (pos_len,), k.device())?;
-        k_parts.push(k.narrow(1, group, 1)?.index_select(&idx_t, 2)?);
-        v_parts.push(v.narrow(1, group, 1)?.index_select(&idx_t, 2)?);
+        k_parts.push(
+            k.narrow(1, group, 1)?
+                .contiguous()?
+                .index_select(&idx_t, 2)?,
+        );
+        v_parts.push(
+            v.narrow(1, group, 1)?
+                .contiguous()?
+                .index_select(&idx_t, 2)?,
+        );
     }
     let k_refs: Vec<&Tensor> = k_parts.iter().collect();
     let v_refs: Vec<&Tensor> = v_parts.iter().collect();
@@ -385,10 +397,10 @@ mod tests {
         let mut k_data = vec![0.0f32; n_kv * s * d];
         // Group 0 spike in page 5 (positions 20..24), group 1 spike in page 2 (positions 8..12).
         for pos in 20..24 {
-            k_data[(0 * s + pos) * d] = 100.0;
+            k_data[pos * d] = 100.0;
         }
         for pos in 8..12 {
-            k_data[(1 * s + pos) * d] = 100.0;
+            k_data[(s + pos) * d] = 100.0;
         }
         // Fill remaining values with small positive baseline to verify max bounds stay below 100.
         for val in &mut k_data {
