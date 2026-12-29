@@ -17,6 +17,7 @@ pub(crate) mod mamba;
 pub(crate) mod mamba2;
 pub(crate) mod mapper;
 pub(crate) mod olmo;
+pub(crate) mod phase;
 pub(crate) mod phi3;
 pub(crate) mod qwen2;
 pub(crate) mod qwen3;
@@ -27,6 +28,10 @@ pub(crate) mod starcoder2;
 
 pub use cache::{Cache, CacheLayout, KV};
 pub use mapper::{IdentityMapper, KVMapper, MapperRegistry, PassthroughMapper};
+pub use phase::{
+    PHASE_ARTIFACT_KIND, PHASE_META_VERSION, PhaseAttentionMeta, PrefillAttentionScores,
+    SparseDecodeConfig,
+};
 pub use rope::{Rope, RopeConfig, RopeScaling, RotaryEmbedding, rope_from_config};
 
 use candle_core::{DType, Result, Tensor};
@@ -93,6 +98,26 @@ pub trait CausalLM {
     /// Return the dtype used by this model's KV tensors. Default assumes F32.
     fn kv_dtype(&self) -> DType {
         DType::F32
+    }
+
+    /// Whether this adapter supports Phase Attention scoring and sparse decode.
+    fn supports_phase_attention(&self) -> bool {
+        false
+    }
+
+    /// Enable or disable observation-window prefill attention score capture.
+    fn set_prefill_score_window(&mut self, _window: usize) -> Result<()> {
+        candle_core::bail!("prefill attention scoring is not supported for this model family")
+    }
+
+    /// Drain captured prefill observation scores from the last prefill pass.
+    fn take_prefill_kv_scores(&mut self) -> Result<Option<PrefillAttentionScores>> {
+        Ok(None)
+    }
+
+    /// Enable or disable query-aware sparse decode attention.
+    fn set_sparse_decode(&mut self, _config: Option<SparseDecodeConfig>) -> Result<()> {
+        candle_core::bail!("sparse decode is not supported for this model family")
     }
 }
 
