@@ -60,6 +60,7 @@ pub fn save_kv_with_meta<P: AsRef<Path>>(
 
     let nbytes = fs::metadata(&path)?.len();
     let artifact = KVArtifact {
+        phase: None,
         model_name: model_name.to_string(),
         num_layers,
         num_tokens,
@@ -252,6 +253,7 @@ pub fn save_quantized_kv_with_meta<P: AsRef<Path>>(
 
     let nbytes = fs::metadata(&path)?.len();
     let artifact = KVArtifact {
+        phase: None,
         model_name: model_name.to_string(),
         num_layers,
         num_tokens,

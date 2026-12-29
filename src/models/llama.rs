@@ -308,9 +308,7 @@ impl CausalSelfAttention {
         cache.kvs[block_idx] = Some((k.clone(), v.clone()));
 
         let (k_sel, v_sel) = match &self.sparse_decode {
-            Some(cfg) if seq_len == 1 => {
-                crate::models::phase::select_sparse_kv(&q, &k, &v, cfg)?
-            }
+            Some(cfg) if seq_len == 1 => crate::models::phase::select_sparse_kv(&q, &k, &v, cfg)?,
             _ => (k, v),
         };
         let n_rep = self.num_attention_heads / self.num_key_value_heads;
@@ -687,13 +685,35 @@ mod tests {
         let mask = build_causal_mask(2, 3, &device).expect("build mask");
         assert_eq!(mask.dims(), &[2, 5]);
         let scores = Tensor::zeros((1, 1, 2, 5), DType::F32, &device).unwrap();
-        let filled = masked_fill(&scores, &mask.broadcast_as(scores.shape()).unwrap(), f32::NEG_INFINITY)
+        let filled = masked_fill(
+            &scores,
+            &mask.broadcast_as(scores.shape()).unwrap(),
+            f32::NEG_INFINITY,
+        )
+        .unwrap();
+        let row0 = filled
+            .narrow(2, 0, 1)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
             .unwrap();
-        let row0 = filled.narrow(2, 0, 1).unwrap().flatten_all().unwrap().to_vec1::<f32>().unwrap();
-        let row1 = filled.narrow(2, 1, 1).unwrap().flatten_all().unwrap().to_vec1::<f32>().unwrap();
-        assert!(row0[..4].iter().all(|v| v.is_finite()), "cached past masked: {row0:?}");
+        let row1 = filled
+            .narrow(2, 1, 1)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
+        assert!(
+            row0[..4].iter().all(|v| v.is_finite()),
+            "cached past masked: {row0:?}"
+        );
         assert!(row0[4].is_infinite(), "future token not masked: {row0:?}");
-        assert!(row1.iter().all(|v| v.is_finite()), "past token masked: {row1:?}");
+        assert!(
+            row1.iter().all(|v| v.is_finite()),
+            "past token masked: {row1:?}"
+        );
     }
 
     #[test]

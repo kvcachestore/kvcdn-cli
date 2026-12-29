@@ -240,6 +240,7 @@ mod tests {
 
     fn artifact(provenance: Option<Provenance>) -> KVArtifact {
         KVArtifact {
+            phase: None,
             prefix_hashes: None,
             model_name: "test-model".to_string(),
             num_layers: 1,

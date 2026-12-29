@@ -23,22 +23,31 @@ pub fn run(args: InferArgs) -> Result<Vec<u32>> {
         device.clone(),
     )?;
 
-    let mut kv_bytes = Vec::new();
-    if args.input == "-" {
+    let (cache, artifact) = if args.input == "-" {
+        let mut kv_bytes = Vec::new();
         io::stdin()
             .read_to_end(&mut kv_bytes)
             .context("reading KV artifact from stdin")?;
+        let tmp_path = std::env::temp_dir().join(format!("kvcdn-infer-{}.kv", std::process::id()));
+        fs::write(&tmp_path, &kv_bytes).context("writing temporary KV artifact")?;
+        let loaded = kv_io::load_kv(&tmp_path, &bundle.device);
+        let _ = fs::remove_file(&tmp_path);
+        loaded.context("loading KV artifact from stdin")?
     } else {
-        kv_bytes = fs::read(&args.input)
-            .with_context(|| format!("reading KV artifact from {}", args.input))?;
+        kv_io::load_kv(&args.input, &bundle.device)
+            .with_context(|| format!("loading KV artifact from {}", args.input))?
+    };
+    let num_ctx_tokens = cache
+        .first()
+        .map(|(k, _)| k.dim(2))
+        .transpose()?
+        .unwrap_or(0);
+    if let Some(phase) = &artifact.phase {
+        bundle
+            .model
+            .set_sparse_decode(Some(phase.sparse_decode.clone()))
+            .context("enabling sparse decode from phase artifact metadata")?;
     }
-
-    let tmp_path = std::env::temp_dir().join(format!("kvcdn-infer-{}.kv", std::process::id()));
-    fs::write(&tmp_path, &kv_bytes).context("writing temporary KV artifact")?;
-
-    let (cache, _) =
-        kv_io::load_kv(&tmp_path, &bundle.device).with_context(|| "loading KV artifact")?;
-    let num_ctx_tokens = cache[0].0.dim(2).unwrap_or(0);
     bundle
         .model
         .set_kv_cache(cache)
@@ -54,8 +63,6 @@ pub fn run(args: InferArgs) -> Result<Vec<u32>> {
         args.n,
     )
     .with_context(|| "running continuation generation")?;
-
-    let _ = fs::remove_file(&tmp_path);
 
     Ok(generated)
 }

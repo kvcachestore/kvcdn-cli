@@ -79,7 +79,9 @@ pub fn select_layer_indices(
     total_len: usize,
     params: &PhaseSelectParams,
 ) -> candle_core::Result<Vec<usize>> {
-    if num_kv_heads == 0 || prefix_len > total_len || kv_scores_flat.len() != num_kv_heads * prefix_len
+    if num_kv_heads == 0
+        || prefix_len > total_len
+        || kv_scores_flat.len() != num_kv_heads * prefix_len
     {
         candle_core::bail!(
             "invalid phase score shape: got {} scores for {} kv heads and prefix length {prefix_len} (total {total_len})",
@@ -193,7 +195,12 @@ pub fn drain_layer_scores(stored: &mut Option<Vec<f32>>) -> Result<Option<Vec<f3
 /// Only complete pages inside `0..(S - recent_tail)` are eligible, so every KV
 /// head receives the same gathered sequence length. Returns `(K_sel, V_sel)` of
 /// shape `(1, num_kv_heads, sel_len, head_dim)` in the input cache dtype.
-pub fn select_sparse_kv(q: &Tensor, k: &Tensor, v: &Tensor, cfg: &SparseDecodeConfig) -> Result<(Tensor, Tensor)> {
+pub fn select_sparse_kv(
+    q: &Tensor,
+    k: &Tensor,
+    v: &Tensor,
+    cfg: &SparseDecodeConfig,
+) -> Result<(Tensor, Tensor)> {
     let (b, h, l, d) = q.dims4()?;
     let (kb, n_kv, s, kd) = k.dims4()?;
     if b != 1 || kb != 1 || n_kv == 0 || h % n_kv != 0 || l == 0 || s == 0 || d != kd {
@@ -284,9 +291,7 @@ pub fn select_sparse_kv(q: &Tensor, k: &Tensor, v: &Tensor, cfg: &SparseDecodeCo
                     (p, score)
                 })
                 .collect();
-            page_scores.sort_by(|&(pa, sa), &(pb, sb)| {
-                sb.total_cmp(&sa).then_with(|| pa.cmp(&pb))
-            });
+            page_scores.sort_by(|&(pa, sa), &(pb, sb)| sb.total_cmp(&sa).then_with(|| pa.cmp(&pb)));
             page_scores.truncate(sel_pages);
             page_scores.sort_by_key(|&(p, _)| p);
 
@@ -417,7 +422,13 @@ mod tests {
         assert_eq!(k_sel.dtype(), DType::F16);
         assert_eq!(v_sel.dtype(), DType::F16);
 
-        let k_flat = k_sel.to_dtype(DType::F32).unwrap().flatten_all().unwrap().to_vec1::<f32>().unwrap();
+        let k_flat = k_sel
+            .to_dtype(DType::F32)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
         // Head 0 should contain positions 20..24 (dim 0 = 100) then 38, 39 (dim 0 = 0.25).
         let head0_dim0: Vec<f32> = (0..6).map(|t| k_flat[t * 4]).collect();
         let head1_dim0: Vec<f32> = (0..6).map(|t| k_flat[(6 + t) * 4]).collect();

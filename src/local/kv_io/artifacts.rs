@@ -132,6 +132,9 @@ pub struct KVArtifact {
     /// sidecars deserialize as ordinary artifacts.
     #[serde(default = "default_artifact_kind")]
     pub artifact_kind: String,
+    /// Phase Attention compression and sparse decode settings, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<crate::models::PhaseAttentionMeta>,
 }
 
 impl KVArtifact {
@@ -208,5 +211,47 @@ pub(crate) fn update_prompt_marker(cert: &mut Option<Certificate>, stores_prompt
     provenance.prompt_stored = prompt_stored;
     if stores_prompt {
         provenance.scrubbed = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_metadata_roundtrips_and_legacy_defaults_to_none() {
+        let legacy = r#"{
+            "model_name": "m",
+            "num_layers": 1,
+            "num_tokens": 4,
+            "dtype": "F32",
+            "storage_dtype": "F32",
+            "nbytes": 64,
+            "quantized": false
+        }"#;
+        let parsed: KVArtifact = serde_json::from_str(legacy).expect("parse legacy sidecar");
+        assert_eq!(parsed.phase, None);
+
+        let mut with_phase = parsed;
+        with_phase.artifact_kind = crate::models::PHASE_ARTIFACT_KIND.to_string();
+        with_phase.phase = Some(crate::models::PhaseAttentionMeta {
+            version: crate::models::PHASE_META_VERSION,
+            original_num_tokens: 10,
+            budget: 4,
+            obs_window: 2,
+            sinks: 1,
+            pool_kernel: 3,
+            positions_per_layer: vec![vec![0, 2, 8, 9]],
+            sparse_decode: crate::models::SparseDecodeConfig {
+                top_k: 4,
+                recent_tail: 2,
+                page_size: 4,
+                head_dim_top_k: 8,
+            },
+        });
+        let encoded = serde_json::to_string(&with_phase).expect("serialize sidecar");
+        let decoded: KVArtifact = serde_json::from_str(&encoded).expect("deserialize sidecar");
+        assert_eq!(decoded.phase, with_phase.phase);
+        assert_eq!(decoded.artifact_kind, "phase-attn");
     }
 }

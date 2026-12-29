@@ -261,6 +261,7 @@ mod tests {
 
     fn artifact_of_kind(kind: &str) -> KVArtifact {
         KVArtifact {
+            phase: None,
             prefix_hashes: None,
             model_name: "test-model".to_string(),
             num_layers: 1,
