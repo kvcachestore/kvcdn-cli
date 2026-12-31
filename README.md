@@ -1,5 +1,7 @@
 # kvcdn-cli
 
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/awdemos)
+
 Releasable command-line tool for KV-cache generation, verification, quantization, and hosted sharing for LLMs.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and dispatch contract.
